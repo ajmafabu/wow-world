@@ -7,10 +7,14 @@ run.py - runs the whole pipeline.
   python run.py test           -> make videos only (NO upload, NO Telegram) - for checking
   python run.py test whatif    -> make only one series:
                                   cost / richnormal / dollar / strange / whatif / viral
+
+Any Short that fails gets ONE more try at the end of the run (after a short rest),
+because most failures are temporary (voice service busy, connection drops).
 """
 
 import shutil
 import sys
+import time
 import traceback
 from datetime import datetime, timedelta
 
@@ -19,6 +23,8 @@ from news_collector import collect
 from script_writer import add_history, write_script
 from video_maker import make_video
 from voice_maker import make_voices
+
+REST_BEFORE_RETRY = 90  # seconds
 
 
 def slot_time(day, hhmm):
@@ -49,6 +55,20 @@ def make_one(category, publish_at, news, mode):
     shutil.rmtree(folder, ignore_errors=True)  # keep the runner small
 
 
+def try_one(category, hhmm, day, news, mode, final_try):
+    print(f"\n--- {CATEGORY_LABEL[category]} ({hhmm} India){' - RETRY' if final_try else ''} ---")
+    try:
+        make_one(category, slot_time(day, hhmm), news, mode)
+        return True
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        if final_try and mode != "test":
+            tg_safe(f"❌ Wow World: the {CATEGORY_LABEL[category]} Short failed (tried twice).\n"
+                    f"{str(e)[:1500]}\n\nYou can run it again later: Actions → make videos → "
+                    f"mode 'tomorrow', only '{category}'.")
+        return False
+
+
 def main():
     mode = (sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else "tomorrow").lower()
     only = (sys.argv[2] if len(sys.argv) > 2 else "").lower().strip()
@@ -60,22 +80,18 @@ def main():
     print(f"=== Wow World: mode={mode}, day={day}, only={only or 'all'} ===")
 
     news = collect()
-    done, failed = 0, 0
-    for category, hhmm in SLOTS:
-        if only and category != only:
-            continue
-        print(f"\n--- {CATEGORY_LABEL[category]} ({hhmm} India) ---")
-        try:
-            make_one(category, slot_time(day, hhmm), news, mode)
-            done += 1
-        except Exception as e:  # noqa: BLE001
-            failed += 1
-            traceback.print_exc()
-            if mode != "test":
-                tg_safe(f"❌ Wow World: the {CATEGORY_LABEL[category]} Short failed.\n{str(e)[:1500]}")
+    slots = [(c, t) for c, t in SLOTS if not only or c == only]
 
-    print(f"\n=== Finished: {done} made, {failed} failed ===")
-    if done == 0 and failed > 0:
+    failed = [(c, t) for c, t in slots if not try_one(c, t, day, news, mode, final_try=False)]
+
+    if failed:
+        print(f"\n{len(failed)} Short(s) failed. Resting {REST_BEFORE_RETRY} s, then trying again...")
+        time.sleep(REST_BEFORE_RETRY)
+        failed = [(c, t) for c, t in failed if not try_one(c, t, day, news, mode, final_try=True)]
+
+    done = len(slots) - len(failed)
+    print(f"\n=== Finished: {done} made, {len(failed)} failed ===")
+    if done == 0 and failed:
         sys.exit(1)
 
 
