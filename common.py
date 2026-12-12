@@ -111,7 +111,55 @@ def now_utc():
 # ---------------------------------------------------------------------------
 # Gemini
 # ---------------------------------------------------------------------------
-DEFAULT_MODELS = "gemini-2.5-flash,gemini-2.5-flash-lite,gemini-2.0-flash"
+# Google retires old models often, so we ask Google which models exist
+# and use the newest "flash" models automatically.
+# (You can still force a list with the GEMINI_MODELS setting.)
+_MODEL_CACHE = []
+SKIP_MODEL_WORDS = ("image", "tts", "audio", "live", "embedding", "vision", "thinking",
+                    "exp", "learnlm", "robotics", "computer", "native")
+
+
+def _version_key(name):
+    numbers = re.findall(r"\d+(?:\.\d+)?", name)
+    version = float(numbers[0]) if numbers else 0.0
+    is_lite = "lite" in name
+    is_preview = "preview" in name
+    # newest first, then full flash before lite, then stable before preview
+    return (-version, is_lite, is_preview, name)
+
+
+def gemini_models():
+    forced = env("GEMINI_MODELS")
+    if forced:
+        return [m.strip() for m in forced.split(",") if m.strip()]
+    if _MODEL_CACHE:
+        return _MODEL_CACHE
+    key = env("GEMINI_API_KEY", required=True)
+    found = []
+    page_token = None
+    for _ in range(5):
+        params = {"pageSize": 200}
+        if page_token:
+            params["pageToken"] = page_token
+        r = requests.get("https://generativelanguage.googleapis.com/v1beta/models",
+                         headers={"x-goog-api-key": key}, params=params, timeout=60)
+        if r.status_code != 200:
+            raise RuntimeError(f"Could not list Gemini models: HTTP {r.status_code} {r.text[:200]}")
+        data = r.json()
+        for m in data.get("models", []):
+            name = m.get("name", "").replace("models/", "")
+            if ("flash" in name and "generateContent" in m.get("supportedGenerationMethods", [])
+                    and not any(w in name for w in SKIP_MODEL_WORDS)):
+                found.append(name)
+        page_token = data.get("nextPageToken")
+        if not page_token:
+            break
+    if not found:
+        raise RuntimeError("Google returned no usable Gemini flash models for this key.")
+    found = sorted(set(found), key=_version_key)[:4]
+    print(f"gemini: using models {found}")
+    _MODEL_CACHE.extend(found)
+    return _MODEL_CACHE
 
 
 def parse_json(text):
@@ -133,7 +181,7 @@ def gemini(prompt, want_json=True, temperature=0.9):
     """Ask Gemini. Tries each model in GEMINI_MODELS until one works.
     No hidden retries: each model is tried once, 180 second timeout."""
     key = env("GEMINI_API_KEY", required=True)
-    models = [m.strip() for m in env("GEMINI_MODELS", DEFAULT_MODELS).split(",") if m.strip()]
+    models = gemini_models()
     last_error = None
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
