@@ -1,0 +1,17 @@
+# ---- SECRETS: never upload these (this repo is PUBLIC) ----
+.env
+token.json
+client_secret.json
+client_secret*.json
+
+# ---- Music and brand files (keep them private) ----
+brand/
+*.mp3
+*.wav
+
+# ---- Made while running ----
+work/
+out/
+data/news.json
+__pycache__/
+*.pyc

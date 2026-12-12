@@ -1,0 +1,272 @@
+"""
+script_writer.py - writes one Short script with Gemini, then fact-checks it.
+
+Steps:
+  1. Pick one fresh topic for the series (not used in the last 30 days).
+  2. Gemini writes the script: hook, 6-8 lines, opinion line, question,
+     plus an AI image prompt for every line.
+  3. Gemini fact-checks it and fixes problems.
+  4. Our own checks (length, title, banned words, links). If a hard rule
+     fails, we try again once with the problems listed.
+"""
+
+import json
+import random
+import re
+from datetime import timedelta
+
+from common import DATA, SERIES_FEEDS, gemini, now_ist, read_json, write_json
+
+HISTORY_FILE = DATA / "history.json"
+HISTORY_DAYS = 30
+
+SERIES_INFO = {
+    "cost": (
+        'SERIES "HOW MUCH DOES IT COST?": the price of one famous expensive thing - the most '
+        "expensive car, phone, watch, yacht, hotel room, house, meal, etc. Build up the reveal, "
+        "explain WHY it costs so much (materials, hand-made, records). Use only prices that are "
+        'well reported, and say "about" or "around". A story from the list may inspire you.'
+    ),
+    "richnormal": (
+        'SERIES "RICH vs NORMAL": compare how a billionaire and a normal person do one everyday '
+        "thing (breakfast, phone, travel, shoes, holiday, birthday, car, house). Funny and "
+        "friendly - never mock poor people. Alternate: Normal... Rich... Prices as \"about\"."
+    ),
+    "dollar": (
+        'SERIES "WHAT $1 BUYS AROUND THE WORLD": what one US dollar (or another small amount) '
+        "buys in 4-5 different countries, e.g. street food, a bus ride, coffee. Use rough, "
+        'commonly known prices and say "around" or "about". Be respectful to every country.'
+    ),
+    "strange": (
+        'SERIES "STRANGEST IN THE WORLD": one strange but TRUE law, town, building, island or '
+        "tradition (or a top-3 list of them). Explain where it is and why it exists. "
+        "Respectful, no mocking of cultures or religions. A story from the list may be used."
+    ),
+    "whatif": (
+        'SERIES "WHAT IF...?": a fun science "what if" (the Earth stopped spinning, the Moon '
+        "disappeared, humans could fly, cities in the year 2100, oceans dried up). Base it on "
+        "real science and say clearly what scientists think. No fear-mongering."
+    ),
+    "viral": (
+        'SERIES "VIRAL STORY OF THE DAY": the most fun, surprising, odd or heart-warming story '
+        "from the list, told fast. Skip politics, war, crime, death, disasters, health scares, "
+        "court cases and anything sad or scary."
+    ),
+}
+
+# Words that must never appear (keeps the channel safe and advertiser-friendly).
+BANNED = [
+    "sexy", "cleavage", "nude", "naked", "bikini", "lingerie", "boobs", "erotic",
+    "porn", "onlyfans", "hot girl", "seductive", "busty", "revealing",
+]
+
+HYPE = ["you won't believe", "you will not believe", "shocking truth", "nobody is talking about"]
+
+
+# ---------------------------------------------------------------------------
+# History (so we never repeat a topic within 30 days)
+# ---------------------------------------------------------------------------
+def load_history():
+    history = read_json(HISTORY_FILE, [])
+    cutoff = (now_ist() - timedelta(days=HISTORY_DAYS)).strftime("%Y-%m-%d")
+    return [h for h in history if h.get("date", "") >= cutoff]
+
+
+def add_history(category, script):
+    history = load_history()
+    history.append({
+        "date": now_ist().strftime("%Y-%m-%d"),
+        "category": category,
+        "topic": script.get("topic", ""),
+        "title": script.get("title", ""),
+        "link": script.get("source_link", ""),
+    })
+    write_json(HISTORY_FILE, history)
+
+
+# ---------------------------------------------------------------------------
+# Checks
+# ---------------------------------------------------------------------------
+def spoken_text(script):
+    return " ".join(line["text"].strip() for line in script["lines"])
+
+
+def check_script(script):
+    """Returns (hard_problems, warnings)."""
+    hard, warn = [], []
+    lines = script.get("lines") or []
+    if not (5 <= len(lines) <= 9):
+        hard.append(f"Need 6-8 lines, got {len(lines)}.")
+    for line in lines:
+        if not isinstance(line, dict) or not line.get("text") or not line.get("image"):
+            hard.append("Every line needs 'text' and 'image'.")
+            break
+    if hard:
+        return hard, warn
+
+    text = spoken_text(script)
+    words = len(text.split())
+    if words < 75 or words > 160:
+        hard.append(f"Script must be 90-140 words, it has {words}.")
+
+    title = script.get("title", "").strip()
+    if not title:
+        hard.append("Missing title.")
+    elif len(title) > 60:
+        hard.append(f"Title must be max 60 characters, it has {len(title)}.")
+
+    images = " ".join(line["image"] for line in lines)
+    everything = (title + " " + text + " " + images + " " + script.get("description", "")).lower()
+    for bad in BANNED:
+        if bad in everything:
+            hard.append(f"Remove the word '{bad}'. Keep it family friendly.")
+    if re.search(r"https?://|www\.", text):
+        hard.append("No links inside the spoken lines.")
+    for h in HYPE:
+        if h in everything:
+            hard.append(f"Remove the fake-hype phrase '{h}'.")
+
+    if "wow world take" not in text.lower():
+        warn.append("No 'Wow World take' opinion line.")
+    if not lines[-1]["text"].strip().endswith("?"):
+        warn.append("Last line is not a question.")
+    if len(lines[0]["text"].split()) > 14:
+        warn.append("Hook is longer than 14 words.")
+    return hard, warn
+
+
+# ---------------------------------------------------------------------------
+# Prompts
+# ---------------------------------------------------------------------------
+def _candidates(category, news, history):
+    group = SERIES_FEEDS.get(category)
+    if not group:
+        return []
+    used_links = {h.get("link") for h in history}
+    used_titles = {h.get("title", "").lower() for h in history}
+    items = [n for n in news.get(group, [])
+             if n.get("link") not in used_links and n["title"].lower() not in used_titles]
+    random.shuffle(items)
+    return items[:25]
+
+
+def _write_prompt(category, candidates, history, feedback=None):
+    if candidates:
+        numbered = "\n".join(
+            f"{i}. {c['title']} - {c['summary'][:300]} (source: {c['source']})"
+            for i, c in enumerate(candidates)
+        )
+        stories = f"STORIES FROM TODAY'S NEWS (pick one by number, or -1 for your own topic):\n{numbered}"
+        if category == "viral":
+            stories = stories.replace(", or -1 for your own topic", "")
+    else:
+        stories = "Choose your own topic (pick = -1)."
+    recent = "\n".join(f"- {h.get('topic') or h.get('title')}"
+                       for h in history if h.get("category") == category) or "(none)"
+    extra = ""
+    if feedback:
+        extra = "\nYOUR LAST TRY HAD THESE PROBLEMS - FIX THEM:\n" + "\n".join(f"- {p}" for p in feedback)
+
+    return f"""You write scripts for "Wow World Daily", a fun English YouTube Shorts channel.
+
+{SERIES_INFO[category]}
+
+{stories}
+
+DO NOT REPEAT these topics already used in this series:
+{recent}
+
+SCRIPT RULES
+- Family friendly. No sexual or suggestive content. Never comment on anyone's body or looks.
+- Facts must come from the chosen story, or be well-known and true. Never invent numbers,
+  quotes, names or dates. If you are not sure, leave it out.
+- Simple, spoken English. Short sentences (max 14 words each). Excited but honest.
+  No fake hype like "you won't believe".
+- Line 1 is the HOOK: a surprising statement or question, max 12 words.
+- 6 to 8 lines in total, 90 to 140 words in total (about 45 seconds when spoken).
+- One line gives an honest opinion and starts with "Wow World take:".
+- The LAST line asks viewers a simple question to answer in the comments.
+- No links, no emojis, no hashtags inside the lines.
+
+IMAGE RULES (an AI picture is made for every line)
+- "image": one English sentence describing a striking, colourful picture for that line
+  (subject, place, lighting, camera angle). Square picture, main subject in the centre.
+- Never famous or real people, no brand logos, no words or text in the picture.
+- People, if any, are ordinary, fully clothed and shown in a normal, respectful way.
+
+TITLE: max 60 characters, catchy but honest, no hashtags, at most one word in ALL CAPS.
+{extra}
+Answer ONLY with JSON in this format:
+{{"pick": -1,
+  "topic": "short topic name",
+  "title": "...",
+  "lines": [{{"text": "...", "image": "..."}}],
+  "description": "2-3 simple sentences about the video",
+  "tags": ["8 to 12 tags"],
+  "hashtags": ["#three", "#hashtags", "#here"]}}"""
+
+
+def _check_prompt(script, source):
+    src = "(no news story - facts must be well-known and easy to check)"
+    if source:
+        src = f"{source['title']}\n{source['summary']}\n(source: {source['source']})"
+    return f"""You are a strict fact-checker for a YouTube Short on the channel "Wow World Daily".
+
+SOURCE STORY:
+{src}
+
+SCRIPT JSON:
+{json.dumps(script, ensure_ascii=False, indent=1)}
+
+Check every claim in the title, lines and description.
+- Remove or fix anything NOT supported by the source and NOT clearly well-known and true.
+- Prices must be well reported and use "about" or "around".
+- Remove anything sexual, rude, disrespectful, or about someone's body or looks.
+- Image descriptions: no real or famous people, no logos, no text, people fully clothed.
+- Keep the same JSON format and rules: 6-8 lines, 90-140 words, hook first,
+  one "Wow World take:" line, a question as the last line, an "image" for every line,
+  title max 60 characters.
+
+Answer ONLY with JSON:
+{{"ok": true, "problems": ["list what you changed, empty if nothing"], "script": {{the full fixed script JSON}}}}"""
+
+
+# ---------------------------------------------------------------------------
+# Main function
+# ---------------------------------------------------------------------------
+def write_script(category, news):
+    history = load_history()
+    candidates = _candidates(category, news, history)
+    feedback = None
+
+    for attempt in (1, 2):
+        print(f"script: {category} attempt {attempt}")
+        draft = gemini(_write_prompt(category, candidates, history, feedback))
+
+        pick = draft.get("pick", -1)
+        source = candidates[pick] if isinstance(pick, int) and 0 <= pick < len(candidates) else None
+
+        checked = gemini(_check_prompt(draft, source), temperature=0.2)
+        script = checked.get("script") or draft
+        fixes = checked.get("problems") or []
+
+        hard, warn = check_script(script)
+        if not hard:
+            script["category"] = category
+            script["source_link"] = source["link"] if source else ""
+            script["source_name"] = source["source"] if source else ""
+            script["factcheck_notes"] = fixes
+            script["warnings"] = warn
+            print(f"script: OK - {script['title']} ({len(spoken_text(script).split())} words)")
+            return script
+        print("script: problems:", hard)
+        feedback = hard
+
+    raise RuntimeError(f"Script failed the checks twice: {feedback}")
+
+
+if __name__ == "__main__":
+    import sys
+    cat = sys.argv[1] if len(sys.argv) > 1 else "whatif"
+    news_data = read_json(DATA / "news.json", {})
+    print(json.dumps(write_script(cat, news_data), indent=2, ensure_ascii=False))
