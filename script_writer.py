@@ -193,6 +193,8 @@ IMAGE RULES (an AI picture is made for every line)
   (subject, place, lighting, camera angle). Square picture, main subject in the centre.
 - Never famous or real people, no brand logos, no words or text in the picture.
 - People, if any, are ordinary, fully clothed and shown in a normal, respectful way.
+- "search": 1 to 3 simple English words for a BACKUP stock video that matches the line
+  (things a camera can film, e.g. "planet rings space", "luxury yacht", "street food").
 
 TITLE: max 60 characters, catchy but honest, no hashtags, at most one word in ALL CAPS.
 {extra}
@@ -200,7 +202,7 @@ Answer ONLY with JSON in this format:
 {{"pick": -1,
   "topic": "short topic name",
   "title": "...",
-  "lines": [{{"text": "...", "image": "..."}}],
+  "lines": [{{"text": "...", "image": "...", "search": "..."}}],
   "description": "2-3 simple sentences about the video",
   "tags": ["8 to 12 tags"],
   "hashtags": ["#three", "#hashtags", "#here"]}}"""
@@ -224,7 +226,8 @@ Check every claim in the title, lines and description.
 - Remove anything sexual, rude, disrespectful, or about someone's body or looks.
 - Image descriptions: no real or famous people, no logos, no text, people fully clothed.
 - Keep the same JSON format and rules: 6-8 lines, 90-140 words, hook first,
-  one "Wow World take:" line, a question as the last line, an "image" for every line,
+  one "Wow World take:" line, a question as the last line, an "image" and a "search"
+  for every line,
   title max 60 characters.
 
 Answer ONLY with JSON:
