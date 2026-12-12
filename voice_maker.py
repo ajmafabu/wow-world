@@ -3,6 +3,9 @@ voice_maker.py - makes the voice-over with edge-tts (free Microsoft voices).
 
 One MP3 per script line, plus the timing of every word,
 so the video can show word-by-word captions.
+
+The free voice service can refuse when it gets many requests quickly,
+so we pause between lines and retry patiently (5 tries, waiting longer each time).
 """
 
 import asyncio
@@ -12,6 +15,9 @@ import time
 import edge_tts
 
 from common import VOICE, VOICE_RATE
+
+PAUSE_BETWEEN_LINES = 1.5          # seconds
+RETRY_WAITS = [5, 15, 30, 60]      # seconds to wait before try 2, 3, 4, 5
 
 
 def _clean_for_speech(text):
@@ -40,7 +46,7 @@ def make_line_voice(text, mp3_path):
     """Returns the list of word timings (seconds from the start of this line)."""
     text = _clean_for_speech(text)
     last_error = None
-    for attempt in range(3):
+    for attempt in range(len(RETRY_WAITS) + 1):
         try:
             words = asyncio.run(_speak(text, str(mp3_path)))
             if words:
@@ -48,13 +54,18 @@ def make_line_voice(text, mp3_path):
             last_error = "no word timings returned"
         except Exception as e:  # noqa: BLE001
             last_error = e
-        time.sleep(3 * (attempt + 1))
+        if attempt < len(RETRY_WAITS):
+            wait = RETRY_WAITS[attempt]
+            print(f"  voice: try {attempt + 1} failed, waiting {wait} s ({str(last_error)[:80]})")
+            time.sleep(wait)
     raise RuntimeError(f"Voice failed for line: {text[:50]}... ({last_error})")
 
 
 def make_voices(script, folder):
     """Adds 'audio' and 'words' to every line of the script."""
     for i, line in enumerate(script["lines"]):
+        if i > 0:
+            time.sleep(PAUSE_BETWEEN_LINES)
         mp3 = folder / f"voice_{i:02d}.mp3"
         line["audio"] = str(mp3)
         line["words"] = make_line_voice(line["text"], mp3)
