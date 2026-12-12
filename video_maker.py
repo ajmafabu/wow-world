@@ -9,7 +9,7 @@ For every script line:
 Then joins everything and adds:
   - word-by-word captions (current word in yellow),
   - the hook text at the top for the first line,
-  - a small "WOW WORLD" mark,
+  - the Wow World logo in the top-left corner,
   - optional background music (from brand/music, if the folder exists).
 """
 
@@ -24,7 +24,10 @@ from pathlib import Path
 
 import requests
 
-from common import MUSIC, env
+from common import MUSIC, ROOT, env
+
+LOGO = ROOT / "assets" / "logo.png"
+LOGO_SIZE = 150
 
 W, H, FPS = 1080, 1920, 30
 CARD = 1080            # the square picture is 1080x1080
@@ -61,10 +64,16 @@ def duration_of(path):
 # ---------------------------------------------------------------------------
 # AI pictures (Cloudflare Workers AI - FLUX)
 # ---------------------------------------------------------------------------
+AI_STATE = {"stop": False, "error": ""}
+
+
 def make_ai_image(prompt, out_path):
     account = env("CF_ACCOUNT_ID")
     token = env("CF_AI_TOKEN")
     if not account or not token:
+        AI_STATE.update(stop=True, error="CF_ACCOUNT_ID or CF_AI_TOKEN secret is missing")
+        return None
+    if AI_STATE["stop"]:
         return None
     url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{FLUX_MODEL}"
     body = {"prompt": (prompt.strip().rstrip(".") + IMAGE_STYLE)[:2000], "steps": 4,
@@ -76,11 +85,15 @@ def make_ai_image(prompt, out_path):
             if r.status_code == 200 and data.get("success") and data["result"].get("image"):
                 Path(out_path).write_bytes(base64.b64decode(data["result"]["image"]))
                 return out_path
-            errors = data.get("errors") or [{"message": f"HTTP {r.status_code}"}]
-            print(f"  image: failed ({errors[0].get('message', '')[:120]})")
-            if r.status_code in (401, 403, 429):  # bad token or daily limit used up
+            errors = data.get("errors") or [{"message": ""}]
+            reason = f"HTTP {r.status_code}: {str(errors[0].get('message', ''))[:150]}"
+            AI_STATE["error"] = reason
+            print(f"  image: failed ({reason})")
+            if r.status_code in (400, 401, 403, 404, 429):  # bad token/ID, or daily limit used up
+                AI_STATE["stop"] = True
                 return None
         except Exception as e:  # noqa: BLE001
+            AI_STATE["error"] = type(e).__name__
             print(f"  image: failed ({type(e).__name__})")
         time.sleep(4)
     return None
@@ -170,7 +183,8 @@ def make_segment(line, dur, out, index, folder, category, used_ids, stats):
             return
         except RuntimeError as e:
             print(f"  segment {index}: image layout failed ({str(e)[:100]})")
-    clip = pixabay_clip(simple_search_words(line["image"]), folder, used_ids)
+    query = line.get("search") or simple_search_words(line["text"])
+    clip = pixabay_clip(query, folder, used_ids)
     if clip:
         try:
             clip_segment(clip, dur, out, index)
@@ -217,12 +231,7 @@ WHITE = "&H00FFFFFF&"
 
 
 def build_captions(lines, offsets, total, hook, series_label, path):
-    events = [f"Dialogue: 0,{ass_time(0)},{ass_time(total)},Mark,,0,0,0,,WOW WORLD"]
-
-    # Series name under the picture, whole video
-    if series_label:
-        events.append(f"Dialogue: 0,{ass_time(0)},{ass_time(total)},Series,,0,0,0,,"
-                      f"{{\\pos({W // 2},{CARD_Y + CARD + 70})}}{ass_clean(series_label).upper()}")
+    events = []
 
     # Hook box at the top during the first line
     hook_text = "\\N".join(textwrap.wrap(ass_clean(hook).upper(), 22))
@@ -280,6 +289,7 @@ def make_video(script, folder, out_path, series_label=""):
          "-c", "copy", "voice.wav"], cwd=folder)
 
     # 3. Picture segments
+    AI_STATE.update(stop=False, error="")
     used_ids, concat_video = set(), []
     stats = {"ai": 0, "stock": 0, "colour": 0}
     for i, (line, dur) in enumerate(zip(lines, durations)):
@@ -297,13 +307,22 @@ def make_video(script, folder, out_path, series_label=""):
     # 5. Final mix (with music if available)
     music_files = sorted(MUSIC.glob("*.mp3")) if MUSIC.exists() else []
     cmd = ["ffmpeg", "-y", "-i", "visual.mp4", "-i", "voice.wav"]
+    next_input = 2
+    if LOGO.exists():
+        cmd += ["-loop", "1", "-i", str(LOGO.resolve())]
+        video_filter = (f"[0:v]ass=captions.ass[sub];[{next_input}:v]scale={LOGO_SIZE}:{LOGO_SIZE}[lg];"
+                        f"[sub][lg]overlay=40:60:shortest=1[v]")
+        next_input += 1
+    else:
+        video_filter = "[0:v]ass=captions.ass[v]"
     if music_files:
         cmd += ["-stream_loop", "-1", "-i", str(random.choice(music_files).resolve())]
-        audio_filter = (f"[2:a]volume=0.10,afade=t=out:st={max(0, total - 1.5):.2f}:d=1.5[m];"
+        audio_filter = (f"[{next_input}:a]volume=0.10,"
+                        f"afade=t=out:st={max(0, total - 1.5):.2f}:d=1.5[m];"
                         f"[1:a][m]amix=inputs=2:duration=first:normalize=0[a]")
     else:
         audio_filter = "[1:a]anull[a]"
-    cmd += ["-filter_complex", f"[0:v]ass=captions.ass[v];{audio_filter}",
+    cmd += ["-filter_complex", f"{video_filter};{audio_filter}",
             "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart",
@@ -312,9 +331,10 @@ def make_video(script, folder, out_path, series_label=""):
 
     script["duration"] = round(total, 1)
     script["visuals"] = stats
-    if stats["colour"]:
+    if stats["stock"] or stats["colour"]:
         script.setdefault("warnings", []).append(
-            f"{stats['colour']} scene(s) had no picture (plain colour). Check AI image limit.")
+            f"AI pictures failed for {stats['stock'] + stats['colour']} of {len(lines)} scenes "
+            f"(reason: {AI_STATE['error'] or 'unknown'}). Stock clips/colour used instead.")
     (folder / "script.json").write_text(json.dumps(script, indent=2, ensure_ascii=False),
                                         encoding="utf-8")
     print(f"video: done - {out_path} ({total:.1f} s, pictures: {stats})")
