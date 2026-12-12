@@ -26,7 +26,7 @@ import requests
 
 from common import MUSIC, ROOT, env
 
-LOGO = ROOT / "assets" / "logo.png"
+LOGO = ROOT / "logo.png"  # the logo sits next to run.py
 LOGO_SIZE = 150
 
 W, H, FPS = 1080, 1920, 30
@@ -76,8 +76,7 @@ def make_ai_image(prompt, out_path):
     if AI_STATE["stop"]:
         return None
     url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{FLUX_MODEL}"
-    body = {"prompt": (prompt.strip().rstrip(".") + IMAGE_STYLE)[:2000], "steps": 4,
-            "seed": random.randint(1, 2_000_000_000)}
+    body = {"prompt": (prompt.strip().rstrip(".") + IMAGE_STYLE)[:2000], "steps": 4}
     for attempt in range(2):
         try:
             r = requests.post(url, headers={"Authorization": f"Bearer {token}"}, json=body, timeout=90)
@@ -218,9 +217,9 @@ ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Cap,DejaVu Sans,92,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,3,5,60,60,0,1
-Style: Hook,DejaVu Sans,66,&H00FFFFFF,&H00FFFFFF,&H00A23CFF,&H00A23CFF,-1,0,0,0,100,100,0,0,3,18,0,8,80,80,150,1
+Style: Hook,DejaVu Sans,66,&H00FFFFFF,&H00FFFFFF,&H00A23CFF,&H00A23CFF,-1,0,0,0,100,100,0,0,3,18,0,8,80,80,270,1
 Style: Series,DejaVu Sans,40,&H0033D7FF,&H0033D7FF,&H00000000,&H00000000,-1,0,0,0,100,100,3,0,1,3,0,2,60,60,0,1
-Style: Mark,DejaVu Sans,36,&H40FFFFFF,&H40FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,4,0,1,2,0,8,40,40,70,1
+Style: Mark,DejaVu Sans,46,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,3,0,1,4,2,4,40,40,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -231,7 +230,10 @@ WHITE = "&H00FFFFFF&"
 
 
 def build_captions(lines, offsets, total, hook, series_label, path):
-    events = []
+    # Channel name next to the logo, whole video
+    events = [f"Dialogue: 0,{ass_time(0)},{ass_time(total)},Mark,,0,0,0,,"
+              f"{{\\an4\\pos({40 + LOGO_SIZE + 22},{60 + LOGO_SIZE // 2})}}WOW WORLD "
+              f"{{\\c{YELLOW}}}DAILY"]
 
     # Hook box at the top during the first line
     hook_text = "\\N".join(textwrap.wrap(ass_clean(hook).upper(), 22))
@@ -315,6 +317,8 @@ def make_video(script, folder, out_path, series_label=""):
         next_input += 1
     else:
         video_filter = "[0:v]ass=captions.ass[v]"
+        script.setdefault("warnings", []).append(
+            "logo.png not found next to run.py - video made without the logo.")
     if music_files:
         cmd += ["-stream_loop", "-1", "-i", str(random.choice(music_files).resolve())]
         audio_filter = (f"[{next_input}:a]volume=0.10,"
