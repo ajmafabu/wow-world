@@ -24,7 +24,7 @@ from script_writer import add_history, write_script
 from video_maker import make_video
 from voice_maker import make_voices
 
-REST_BEFORE_RETRY = 90  # seconds
+REST_BEFORE_RETRY = 180  # seconds (gives busy services time to recover)
 
 
 def slot_time(day, hhmm):
