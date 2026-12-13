@@ -11,6 +11,7 @@ common.py - shared helpers for the Wow World autobot.
 import json
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -177,41 +178,56 @@ def parse_json(text):
         raise ValueError("Gemini did not return valid JSON")
 
 
+BUSY_CODES = (429, 500, 502, 503, 504)  # Google is busy / overloaded -> wait and try again
+BUSY_WAITS = [20, 60]                    # seconds before try 2 and try 3 of the same model
+
+
 def gemini(prompt, want_json=True, temperature=0.9):
-    """Ask Gemini. Tries each model in GEMINI_MODELS until one works.
-    No hidden retries: each model is tried once, 180 second timeout."""
+    """Ask Gemini. Tries each model in turn until one works.
+    If Google says it is busy (503/429...), waits and tries the same model again
+    (3 tries per model). 180 second timeout per request."""
     key = env("GEMINI_API_KEY", required=True)
     models = gemini_models()
     last_error = None
+    body = {
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": temperature},
+    }
+    if want_json:
+        body["generationConfig"]["responseMimeType"] = "application/json"
+
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        body = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": temperature},
-        }
-        if want_json:
-            body["generationConfig"]["responseMimeType"] = "application/json"
-        try:
-            r = requests.post(url, headers={"x-goog-api-key": key}, json=body, timeout=180)
-        except requests.RequestException as e:
-            last_error = f"{model}: {type(e).__name__}"
-            continue
-        if r.status_code != 200:
-            last_error = f"{model}: HTTP {r.status_code} {r.text[:200]}"
-            continue
-        try:
-            parts = r.json()["candidates"][0]["content"]["parts"]
-            text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
-        except (KeyError, IndexError, ValueError):
-            last_error = f"{model}: empty answer"
-            continue
-        if not want_json:
-            return text
-        try:
-            return parse_json(text)
-        except ValueError:
-            last_error = f"{model}: answer was not valid JSON"
-            continue
+        for attempt in range(len(BUSY_WAITS) + 1):
+            busy = False
+            try:
+                r = requests.post(url, headers={"x-goog-api-key": key}, json=body, timeout=180)
+            except requests.RequestException as e:
+                last_error = f"{model}: {type(e).__name__}"
+                busy = True
+            else:
+                if r.status_code == 200:
+                    try:
+                        parts = r.json()["candidates"][0]["content"]["parts"]
+                        text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+                    except (KeyError, IndexError, ValueError):
+                        last_error = f"{model}: empty answer"
+                        break  # try the next model
+                    if not want_json:
+                        return text
+                    try:
+                        return parse_json(text)
+                    except ValueError:
+                        last_error = f"{model}: answer was not valid JSON"
+                        break  # try the next model
+                last_error = f"{model}: HTTP {r.status_code} {r.text[:200]}"
+                busy = r.status_code in BUSY_CODES
+            if not busy:
+                break  # a real error (e.g. 404) -> next model
+            if attempt < len(BUSY_WAITS):
+                wait = BUSY_WAITS[attempt]
+                print(f"gemini: {model} busy, waiting {wait} s (try {attempt + 1})")
+                time.sleep(wait)
     raise RuntimeError(f"All Gemini models failed. Last error: {last_error}")
 
 
