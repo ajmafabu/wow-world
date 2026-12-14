@@ -228,7 +228,62 @@ def gemini(prompt, want_json=True, temperature=0.9):
                 wait = BUSY_WAITS[attempt]
                 print(f"gemini: {model} busy, waiting {wait} s (try {attempt + 1})")
                 time.sleep(wait)
-    raise RuntimeError(f"All Gemini models failed. Last error: {last_error}")
+    # Gemini failed everywhere -> use the free Cloudflare backup writer
+    print(f"gemini: all models failed ({last_error}). Trying the Cloudflare backup writer.")
+    try:
+        return cloudflare_text(prompt, want_json, temperature)
+    except Exception as e:
+        raise RuntimeError(
+            f"All Gemini models failed. Last error: {last_error}. "
+            f"Cloudflare backup also failed: {e}")
+
+
+CF_TEXT_MODELS = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-70b-instruct"]
+
+
+def cloudflare_text(prompt, want_json=True, temperature=0.9):
+    """Backup writer: a free Cloudflare Workers AI text model (same keys as the pictures)."""
+    account = env("CF_ACCOUNT_ID")
+    token = env("CF_AI_TOKEN")
+    if not account or not token:
+        raise RuntimeError("CF_ACCOUNT_ID or CF_AI_TOKEN secret is missing")
+    if want_json:
+        prompt += "\n\nReply with ONLY the JSON. No extra words, no ``` fences."
+    last_error = None
+    for model in CF_TEXT_MODELS:
+        for attempt in range(2):
+            try:
+                r = requests.post(
+                    f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{model}",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"messages": [{"role": "user", "content": prompt}],
+                          "max_tokens": 3000, "temperature": min(temperature, 1.0)},
+                    timeout=180)
+            except requests.RequestException as e:
+                last_error = f"{model}: {type(e).__name__}"
+                time.sleep(10)
+                continue
+            if r.status_code != 200:
+                last_error = f"{model}: HTTP {r.status_code} {r.text[:150]}"
+                if r.status_code in BUSY_CODES:
+                    time.sleep(15)
+                    continue
+                break  # real error -> next model
+            try:
+                out = r.json()["result"]["response"]
+            except (KeyError, ValueError, TypeError):
+                last_error = f"{model}: empty answer"
+                continue
+            if isinstance(out, (dict, list)):
+                return out if want_json else json.dumps(out)
+            if not want_json:
+                return out
+            try:
+                print(f"cloudflare backup writer worked ({model})")
+                return parse_json(out)
+            except ValueError:
+                last_error = f"{model}: answer was not valid JSON"
+    raise RuntimeError(last_error or "unknown error")
 
 
 # ---------------------------------------------------------------------------
