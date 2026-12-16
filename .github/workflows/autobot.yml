@@ -8,7 +8,7 @@ on:
         required: false
         default: "tomorrow"
       only:
-        description: "cost / richnormal / dollar / strange / whatif / viral (empty = all 6)"
+        description: "facts / whatif / viral (ONE name only, empty = all 3)"
         required: false
         default: ""
 
@@ -34,7 +34,7 @@ jobs:
       - name: Install FFmpeg and fonts
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-noto-core
 
       - name: Install Python packages
         run: pip install -r requirements.txt
