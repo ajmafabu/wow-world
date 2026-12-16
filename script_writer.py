@@ -21,6 +21,12 @@ HISTORY_FILE = DATA / "history.json"
 HISTORY_DAYS = 30
 
 SERIES_INFO = {
+    "facts": (
+        'SERIES "AMAZING FACTS" (அதிசய தகவல்கள்): one surprising but TRUE fact, place, record, '
+        "animal, invention, building or tradition from around the world. Explain what it is, "
+        "where it is and why it is so amazing. Respectful - no mocking of cultures or religions. "
+        "A story from the list may be used."
+    ),
     "cost": (
         'SERIES "HOW MUCH DOES IT COST?": the price of one famous expensive thing - the most '
         "expensive car, phone, watch, yacht, hotel room, house, meal, etc. Build up the reveal, "
@@ -43,7 +49,7 @@ SERIES_INFO = {
         "Respectful, no mocking of cultures or religions. A story from the list may be used."
     ),
     "whatif": (
-        'SERIES "WHAT IF...?": a fun science "what if" (the Earth stopped spinning, the Moon '
+        'SERIES "WHAT IF...?" (என்ன நடக்கும்?): a fun science "what if" (the Earth stopped spinning, the Moon '
         "disappeared, humans could fly, cities in the year 2100, oceans dried up). Base it on "
         "real science and say clearly what scientists think. No fear-mongering."
     ),
@@ -106,8 +112,8 @@ def check_script(script):
 
     text = spoken_text(script)
     words = len(text.split())
-    if words < 75 or words > 160:
-        hard.append(f"Script must be 90-140 words, it has {words}.")
+    if words < 55 or words > 135:
+        hard.append(f"Script must be 70-110 words, it has {words}.")
 
     title = script.get("title", "").strip()
     if not title:
@@ -126,8 +132,8 @@ def check_script(script):
         if h in everything:
             hard.append(f"Remove the fake-hype phrase '{h}'.")
 
-    if "wow world take" not in text.lower():
-        warn.append("No 'Wow World take' opinion line.")
+    if "என் கருத்து" not in text:
+        warn.append("No 'என் கருத்து:' opinion line.")
     if not lines[-1]["text"].strip().endswith("?"):
         warn.append("Last line is not a question.")
     if len(lines[0]["text"].split()) > 14:
@@ -167,7 +173,7 @@ def _write_prompt(category, candidates, history, feedback=None):
     if feedback:
         extra = "\nYOUR LAST TRY HAD THESE PROBLEMS - FIX THEM:\n" + "\n".join(f"- {p}" for p in feedback)
 
-    return f"""You write scripts for "Wow World Daily", a fun English YouTube Shorts channel.
+    return f"""You write scripts for "Wow World Daily", a fun TAMIL YouTube Shorts channel for Tamil viewers.
 
 {SERIES_INFO[category]}
 
@@ -180,15 +186,18 @@ SCRIPT RULES
 - Family friendly. No sexual or suggestive content. Never comment on anyone's body or looks.
 - Facts must come from the chosen story, or be well-known and true. Never invent numbers,
   quotes, names or dates. If you are not sure, leave it out.
-- Simple, spoken English. Short sentences (max 14 words each). Excited but honest.
-  No fake hype like "you won't believe".
+- Write every spoken line ("text"), the "title" and the "description" in simple, friendly,
+  SPOKEN Tamil (Tamil script, everyday colloquial Tamil that a school student understands,
+  not bookish or formal Tamil). Common English words (phone, car, science) may stay in Tamil
+  letters. Short sentences (max 12 words each). Excited but honest. No fake hype.
 - Line 1 is the HOOK: a surprising statement or question, max 12 words.
-- 6 to 8 lines in total, 90 to 140 words in total (about 45 seconds when spoken).
-- One line gives an honest opinion and starts with "Wow World take:".
+- 6 to 8 lines in total, 70 to 110 words in total (about 45 seconds when spoken).
+- One line gives an honest opinion and starts with the words "என் கருத்து:".
 - The LAST line asks viewers a simple question to answer in the comments.
 - No links, no emojis, no hashtags inside the lines.
 
 IMAGE RULES (an AI picture is made for every line)
+- "image" and "search" stay in ENGLISH (they are for picture tools, not for viewers).
 - "image": one English sentence describing a striking, colourful picture for that line
   (subject, place, lighting, camera angle). Square picture, main subject in the centre.
 - Never famous or real people, no brand logos, no words or text in the picture.
@@ -196,15 +205,15 @@ IMAGE RULES (an AI picture is made for every line)
 - "search": 1 to 3 simple English words for a BACKUP stock video that matches the line
   (things a camera can film, e.g. "planet rings space", "luxury yacht", "street food").
 
-TITLE: max 60 characters, catchy but honest, no hashtags, at most one word in ALL CAPS.
+TITLE: in Tamil, max 60 characters, catchy but honest, no hashtags.
 {extra}
 Answer ONLY with JSON in this format:
 {{"pick": -1,
   "topic": "short topic name",
   "title": "...",
   "lines": [{{"text": "...", "image": "...", "search": "..."}}],
-  "description": "2-3 simple sentences about the video",
-  "tags": ["8 to 12 tags"],
+  "description": "2-3 simple Tamil sentences about the video",
+  "tags": ["8 to 12 tags - mix of Tamil and English words"],
   "hashtags": ["#three", "#hashtags", "#here"]}}"""
 
 
@@ -225,8 +234,9 @@ Check every claim in the title, lines and description.
 - Prices must be well reported and use "about" or "around".
 - Remove anything sexual, rude, disrespectful, or about someone's body or looks.
 - Image descriptions: no real or famous people, no logos, no text, people fully clothed.
-- Keep the same JSON format and rules: 6-8 lines, 90-140 words, hook first,
-  one "Wow World take:" line, a question as the last line, an "image" and a "search"
+- Keep the same JSON format and rules: 6-8 lines, 70-110 words, hook first,
+  one "என் கருத்து:" line, a question as the last line, text/title/description stay in
+  simple spoken Tamil (fix wrong Tamil or wrong facts), "image" and "search" stay English, an "image" and a "search"
   for every line,
   title max 60 characters.
 

@@ -24,7 +24,7 @@ from pathlib import Path
 
 import requests
 
-from common import MUSIC, ROOT, env
+from common import CAPTION_FONT, MUSIC, ROOT, env
 
 LOGO = ROOT / "logo.png"  # the logo sits next to run.py
 LOGO_SIZE = 150
@@ -216,8 +216,8 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,DejaVu Sans,92,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,3,5,60,60,0,1
-Style: Hook,DejaVu Sans,66,&H00FFFFFF,&H00FFFFFF,&H00A23CFF,&H00A23CFF,-1,0,0,0,100,100,0,0,3,18,0,8,80,80,270,1
+Style: Cap,{CAPTION_FONT},80,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,7,3,5,60,60,0,1
+Style: Hook,{CAPTION_FONT},60,&H00FFFFFF,&H00FFFFFF,&H00A23CFF,&H00A23CFF,-1,0,0,0,100,100,0,0,3,18,0,8,80,80,270,1
 Style: Series,DejaVu Sans,40,&H0033D7FF,&H0033D7FF,&H00000000,&H00000000,-1,0,0,0,100,100,3,0,1,3,0,2,60,60,0,1
 Style: Mark,DejaVu Sans,46,&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,3,0,1,4,2,4,40,40,0,1
 
@@ -241,11 +241,11 @@ def build_captions(lines, offsets, total, hook, series_label, path):
     events.append(f"Dialogue: 1,{ass_time(0)},{ass_time(hook_end)},Hook,,0,0,0,,"
                   f"{{\\fad(150,150)}}{hook_text}")
 
-    # Word-by-word captions, up to 3 words on screen at a time
+    # Word-by-word captions, up to 2 words on screen at a time (Tamil words are long)
     for line, offset in zip(lines, offsets):
         words = [dict(w, start=w["start"] + offset, end=w["end"] + offset) for w in line["words"]]
         words = [w for w in words if ass_clean(w["text"])]
-        chunks = [words[i:i + 3] for i in range(0, len(words), 3)]
+        chunks = [words[i:i + 2] for i in range(0, len(words), 2)]
         for c_index, chunk in enumerate(chunks):
             next_start = (chunks[c_index + 1][0]["start"] if c_index + 1 < len(chunks)
                           else chunk[-1]["end"] + 0.25)

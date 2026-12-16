@@ -9,6 +9,7 @@ so we pause between lines and retry patiently (5 tries, waiting longer each time
 """
 
 import asyncio
+import os
 import re
 import time
 
@@ -21,7 +22,7 @@ RETRY_WAITS = [5, 15, 30, 60]      # seconds to wait before try 2, 3, 4, 5
 
 
 def _clean_for_speech(text):
-    text = re.sub(r"[^\w\s.,!?'\"$%&:;()\-–—€£₹/]", "", text)  # drop emojis etc.
+    text = re.sub(r"[^\w\s\u0B80-\u0BFF.,!?'\"$%&:;()\-–—€£₹/]", "", text)  # drop emojis etc. (keep Tamil letters + signs)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -42,6 +43,24 @@ async def _speak(text, mp3_path):
     return words
 
 
+def _guess_words(text, mp3_path):
+    """If the voice service sends no word timings, spread the words evenly over the audio."""
+    import subprocess
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=nw=1:nk=1", str(mp3_path)],
+        capture_output=True, text=True, check=True).stdout.strip()
+    total = float(out)
+    tokens = text.split()
+    weights = [max(len(t), 2) for t in tokens]
+    scale = total / sum(weights)
+    words, t = [], 0.0
+    for tok, w in zip(tokens, weights):
+        words.append({"text": tok, "start": t, "end": t + w * scale})
+        t += w * scale
+    return words
+
+
 def make_line_voice(text, mp3_path):
     """Returns the list of word timings (seconds from the start of this line)."""
     text = _clean_for_speech(text)
@@ -51,7 +70,10 @@ def make_line_voice(text, mp3_path):
             words = asyncio.run(_speak(text, str(mp3_path)))
             if words:
                 return words
-            last_error = "no word timings returned"
+            if os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 1000:
+                print("  voice: no word timings from the service - using evenly spread timings")
+                return _guess_words(text, mp3_path)
+            last_error = "no audio returned"
         except Exception as e:  # noqa: BLE001
             last_error = e
         if attempt < len(RETRY_WAITS):

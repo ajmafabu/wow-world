@@ -64,27 +64,30 @@ CHANNEL_NAME = "Wow World Daily"
 CHANNEL_ID = "UCCQ7BGf8cTHebw7HZJ5Gd4w"
 WEBSITE = "https://ajmafabu.github.io/wow-world/"
 
-# 6 Shorts a day, one from each series: (series, publish time in India time)
+# 3 Tamil Shorts a day: (series, publish time in India time)
+# (the old English series - cost, richnormal, dollar, strange - are still in the code
+#  but are not in this list, so they are not made any more)
 SLOTS = [
-    ("cost", "06:30"),     # How much does it cost?
-    ("richnormal", "09:30"),  # Rich vs Normal
-    ("dollar", "12:30"),   # What $1 buys in different countries
-    ("strange", "15:30"),  # Strangest laws or places
-    ("whatif", "18:30"),   # What if...?
-    ("viral", "21:30"),    # Viral story of the day
+    ("facts", "08:00"),    # Amazing facts (அதிசய தகவல்)
+    ("whatif", "13:00"),   # What if...? (என்ன நடக்கும்?)
+    ("viral", "20:00"),    # Viral story of the day
 ]
 
+SCRIPT_LANGUAGE = "Tamil"
+
 CATEGORY_LABEL = {
+    "facts": "Amazing Facts (அதிசய தகவல்)",
     "cost": "How Much Does It Cost?",
     "richnormal": "Rich vs Normal",
     "dollar": "What $1 Buys",
     "strange": "Strangest in the World",
-    "whatif": "What If...?",
-    "viral": "Viral Story of the Day",
+    "whatif": "What If...? (என்ன நடக்கும்?)",
+    "viral": "Viral Story (இன்றைய வைரல்)",
 }
 
 # Which news feeds each series may use (None = Gemini's own well-known topics)
 SERIES_FEEDS = {
+    "facts": "facts",
     "cost": "luxury",
     "richnormal": None,
     "dollar": None,
@@ -93,8 +96,9 @@ SERIES_FEEDS = {
     "viral": "viral",
 }
 
-VOICE = env("VOICE", "en-US-AndrewMultilingualNeural")
-VOICE_RATE = env("VOICE_RATE", "+8%")
+VOICE = env("VOICE", "ta-IN-ValluvarNeural")   # Tamil male voice (female: ta-IN-PallaviNeural)
+VOICE_RATE = env("VOICE_RATE", "+3%")
+CAPTION_FONT = env("CAPTION_FONT", "Noto Sans Tamil")
 
 YOUTUBE_CATEGORY_ID = "24"  # Entertainment
 
