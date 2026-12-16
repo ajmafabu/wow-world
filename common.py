@@ -96,8 +96,8 @@ SERIES_FEEDS = {
     "viral": "viral",
 }
 
-VOICE = env("VOICE", "ta-IN-ValluvarNeural")   # Tamil male voice (female: ta-IN-PallaviNeural)
-VOICE_RATE = env("VOICE_RATE", "+3%")
+VOICE = env("VOICE", "ta-IN-PallaviNeural")   # Tamil female voice (male: ta-IN-ValluvarNeural)
+VOICE_RATE = env("VOICE_RATE", "-4%")
 CAPTION_FONT = env("CAPTION_FONT", "Noto Sans Tamil")
 
 YOUTUBE_CATEGORY_ID = "24"  # Entertainment
