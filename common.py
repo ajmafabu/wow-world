@@ -167,6 +167,26 @@ def gemini_models():
     return _MODEL_CACHE
 
 
+def gemini_models_by_word(word):
+    """Names of Gemini models that have `word` in their name (e.g. 'tts')."""
+    key = env("GEMINI_API_KEY", required=True)
+    found, page_token = [], None
+    for _ in range(5):
+        params = {"pageSize": 100}
+        if page_token:
+            params["pageToken"] = page_token
+        r = requests.get("https://generativelanguage.googleapis.com/v1beta/models",
+                         headers={"x-goog-api-key": key}, params=params, timeout=30)
+        r.raise_for_status()
+        data = r.json()
+        found += [m["name"].replace("models/", "") for m in data.get("models", [])
+                  if word in m.get("name", "")]
+        page_token = data.get("nextPageToken")
+        if not page_token:
+            break
+    return sorted(set(found), key=_version_key)
+
+
 def parse_json(text):
     """Read JSON from Gemini's answer, even if it is wrapped in ```json fences."""
     text = text.strip()
