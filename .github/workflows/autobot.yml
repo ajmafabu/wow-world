@@ -52,6 +52,15 @@ jobs:
           ONLY: ${{ inputs.only }}
         run: python run.py "$MODE" "$ONLY"
 
+      - name: Keep the videos for Instagram/Facebook posting
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: videos-${{ github.run_id }}
+          path: out/*.mp4
+          retention-days: 10
+          if-no-files-found: ignore
+
       - name: Save topic history
         if: always()
         run: |
