@@ -42,6 +42,7 @@ def approve(video_id, when_text):
             yt = youtube()  # fresh connection each try
             yt.videos().update(part="status", body={"id": video_id, "status": status}).execute()
             tg_text(f"{message}\nhttps://youtu.be/{video_id}")
+            _queue_social(yt, video_id, when)
             return
         except Exception as e:  # noqa: BLE001
             last_error = e
@@ -49,6 +50,22 @@ def approve(video_id, when_text):
             if attempt < TRIES:
                 time.sleep(10 * attempt)
     raise last_error
+
+
+def _queue_social(yt, video_id, when):
+    """Add the video to the Instagram + Facebook queue. A problem here never stops the YouTube approval."""
+    try:
+        from social import meta, process_due, queue_video
+        if not meta():
+            return
+        snippet = yt.videos().list(part="snippet", id=video_id).execute()["items"][0]["snippet"]
+        note = queue_video(video_id, when, snippet["title"], snippet.get("description", ""))
+        if note:
+            tg_text(note)
+        process_due()  # posts straight away if the time has already come
+    except Exception as e:  # noqa: BLE001
+        print(f"social: could not queue ({type(e).__name__}: {str(e)[:200]})")
+        tg_text(f"⚠️ YouTube is approved, but Instagram/Facebook queueing failed: {str(e)[:200]}")
 
 
 def reject(video_id):
