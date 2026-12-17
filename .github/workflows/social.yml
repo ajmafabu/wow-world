@@ -1,0 +1,53 @@
+name: post to social
+
+# Posts approved Shorts to Instagram + Facebook at their publish time.
+# Runs a few minutes after each publish slot (08:00, 13:00, 20:00 India time).
+# GitHub can start it a little late - that is normal.
+on:
+  schedule:
+    - cron: "35 2 * * *"    # 08:05 India
+    - cron: "35 7 * * *"    # 13:05 India
+    - cron: "35 14 * * *"   # 20:05 India
+    - cron: "5 3 * * *"     # 08:35 India (second chance)
+    - cron: "5 8 * * *"     # 13:35 India (second chance)
+    - cron: "5 15 * * *"    # 20:35 India (second chance)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: social-queue
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python packages
+        run: pip install requests
+
+      - name: Post to Instagram and Facebook
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          META_JSON: ${{ secrets.META_JSON }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python social.py
+
+      - name: Save the queue
+        if: always()
+        run: |
+          git config user.name "wow-world-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/approved.json || true
+          git diff --cached --quiet || (git commit -m "Update social queue" && git pull --rebase && git push)
