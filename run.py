@@ -52,6 +52,7 @@ def make_one(category, publish_at, news, mode):
     video_id = upload_private(out_path, script)
     send_for_approval(out_path, video_id, script, publish_at)
     add_history(category, script)
+    out_path.rename(OUT / f"{video_id}.mp4")  # saved as an artifact for Instagram/Facebook posting
     shutil.rmtree(folder, ignore_errors=True)  # keep the runner small
 
 
