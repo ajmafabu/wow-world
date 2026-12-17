@@ -62,39 +62,119 @@ def duration_of(path):
 
 
 # ---------------------------------------------------------------------------
-# AI pictures (Cloudflare Workers AI - FLUX)
+# AI pictures - a chain of free picture makers. If one fails or its free limit
+# is used up, the next one is tried:  1) Cloudflare FLUX  2) Gemini  3) Pollinations
+# If all fail, a stock clip is used (see make_segment).
 # ---------------------------------------------------------------------------
-AI_STATE = {"stop": False, "error": ""}
+AI_STATE = {"stop": False, "error": "", "dead": set(), "used": {}}
+STOP_CODES = (400, 401, 402, 403, 404, 429)  # bad key/ID or daily limit used up -> skip this maker for the video
+
+
+def _full_prompt(prompt):
+    return (prompt.strip().rstrip(".") + IMAGE_STYLE)[:1500]
+
+
+def _fail(name, reason, permanent):
+    AI_STATE["error"] = f"{name}: {reason}"
+    print(f"  image: {name} failed ({reason})")
+    if permanent:
+        AI_STATE["dead"].add(name)
+
+
+def _cloudflare_image(prompt, out_path):
+    account, token = env("CF_ACCOUNT_ID"), env("CF_AI_TOKEN")
+    if not account or not token:
+        _fail("cloudflare", "secret missing", True)
+        return None
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{FLUX_MODEL}"
+    r = requests.post(url, headers={"Authorization": f"Bearer {token}"},
+                      json={"prompt": _full_prompt(prompt), "steps": 4}, timeout=90)
+    data = r.json()
+    if r.status_code == 200 and data.get("success") and data["result"].get("image"):
+        Path(out_path).write_bytes(base64.b64decode(data["result"]["image"]))
+        return out_path
+    errors = data.get("errors") or [{"message": ""}]
+    _fail("cloudflare", f"HTTP {r.status_code}: {str(errors[0].get('message', ''))[:120]}",
+          r.status_code in STOP_CODES)
+    return None
+
+
+_GEMINI_IMAGE_MODELS = []
+
+
+def _gemini_image(prompt, out_path):
+    key = env("GEMINI_API_KEY")
+    if not key:
+        _fail("gemini", "GEMINI_API_KEY missing", True)
+        return None
+    if not _GEMINI_IMAGE_MODELS:
+        try:
+            from common import gemini_models_by_word
+            _GEMINI_IMAGE_MODELS.extend(gemini_models_by_word("image")[:3])
+        except Exception as e:  # noqa: BLE001
+            _fail("gemini", f"could not list models ({type(e).__name__})", True)
+            return None
+        if not _GEMINI_IMAGE_MODELS:
+            _fail("gemini", "no image model found", True)
+            return None
+    last = ""
+    for model in _GEMINI_IMAGE_MODELS:
+        r = requests.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            headers={"x-goog-api-key": key},
+            json={"contents": [{"parts": [{"text": "Create a square picture: " + _full_prompt(prompt)}]}],
+                  "generationConfig": {"responseModalities": ["IMAGE"]}}, timeout=120)
+        if r.status_code == 200:
+            try:
+                for part in r.json()["candidates"][0]["content"]["parts"]:
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if inline and inline.get("data"):
+                        Path(out_path).write_bytes(base64.b64decode(inline["data"]))
+                        return out_path
+            except (KeyError, IndexError, ValueError):
+                pass
+            last = f"{model}: no picture in the answer"
+            continue
+        last = f"{model}: HTTP {r.status_code}"
+        if r.status_code == 429:
+            break
+    _fail("gemini", last, True)
+    return None
+
+
+def _pollinations_image(prompt, out_path):
+    from urllib.parse import quote
+    url = (f"https://image.pollinations.ai/prompt/{quote(_full_prompt(prompt)[:900])}"
+           f"?width=1024&height=1024&nologo=true&model=flux&seed={random.randint(1, 99999)}")
+    r = requests.get(url, timeout=120)
+    if r.status_code == 200 and r.headers.get("content-type", "").startswith("image") and len(r.content) > 5000:
+        Path(out_path).write_bytes(r.content)
+        return out_path
+    _fail("pollinations", f"HTTP {r.status_code}", r.status_code in STOP_CODES)
+    return None
+
+
+IMAGE_MAKERS = [("cloudflare", _cloudflare_image), ("gemini", _gemini_image),
+                ("pollinations", _pollinations_image)]
 
 
 def make_ai_image(prompt, out_path):
-    account = env("CF_ACCOUNT_ID")
-    token = env("CF_AI_TOKEN")
-    if not account or not token:
-        AI_STATE.update(stop=True, error="CF_ACCOUNT_ID or CF_AI_TOKEN secret is missing")
-        return None
-    if AI_STATE["stop"]:
-        return None
-    url = f"https://api.cloudflare.com/client/v4/accounts/{account}/ai/run/{FLUX_MODEL}"
-    body = {"prompt": (prompt.strip().rstrip(".") + IMAGE_STYLE)[:2000], "steps": 4}
-    for attempt in range(2):
-        try:
-            r = requests.post(url, headers={"Authorization": f"Bearer {token}"}, json=body, timeout=90)
-            data = r.json()
-            if r.status_code == 200 and data.get("success") and data["result"].get("image"):
-                Path(out_path).write_bytes(base64.b64decode(data["result"]["image"]))
-                return out_path
-            errors = data.get("errors") or [{"message": ""}]
-            reason = f"HTTP {r.status_code}: {str(errors[0].get('message', ''))[:150]}"
-            AI_STATE["error"] = reason
-            print(f"  image: failed ({reason})")
-            if r.status_code in (400, 401, 403, 404, 429):  # bad token/ID, or daily limit used up
-                AI_STATE["stop"] = True
-                return None
-        except Exception as e:  # noqa: BLE001
-            AI_STATE["error"] = type(e).__name__
-            print(f"  image: failed ({type(e).__name__})")
-        time.sleep(4)
+    for name, maker in IMAGE_MAKERS:
+        if name in AI_STATE["dead"]:
+            continue
+        for attempt in range(2):
+            try:
+                result = maker(prompt, out_path)
+            except Exception as e:  # noqa: BLE001
+                _fail(name, type(e).__name__, False)
+                result = None
+            if result:
+                AI_STATE["used"][name] = AI_STATE["used"].get(name, 0) + 1
+                return result
+            if name in AI_STATE["dead"]:
+                break
+            time.sleep(3)
+    AI_STATE["stop"] = len(AI_STATE["dead"]) >= len(IMAGE_MAKERS)
     return None
 
 
@@ -291,7 +371,7 @@ def make_video(script, folder, out_path, series_label=""):
          "-c", "copy", "voice.wav"], cwd=folder)
 
     # 3. Picture segments
-    AI_STATE.update(stop=False, error="")
+    AI_STATE.update(stop=False, error="", dead=set(), used={})
     used_ids, concat_video = set(), []
     stats = {"ai": 0, "stock": 0, "colour": 0}
     for i, (line, dur) in enumerate(zip(lines, durations)):
@@ -335,6 +415,9 @@ def make_video(script, folder, out_path, series_label=""):
 
     script["duration"] = round(total, 1)
     script["visuals"] = stats
+    if set(AI_STATE["used"]) - {"cloudflare"}:
+        script.setdefault("warnings", []).append(
+            "Pictures made by: " + ", ".join(f"{k} {v}" for k, v in AI_STATE["used"].items()))
     if stats["stock"] or stats["colour"]:
         script.setdefault("warnings", []).append(
             f"AI pictures failed for {stats['stock'] + stats['colour']} of {len(lines)} scenes "
