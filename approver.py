@@ -58,14 +58,24 @@ def _queue_social(yt, video_id, when):
         from social import meta, process_due, queue_video
         if not meta():
             return
-        snippet = yt.videos().list(part="snippet", id=video_id).execute()["items"][0]["snippet"]
-        note = queue_video(video_id, when, snippet["title"], snippet.get("description", ""))
+        title, description = "Wow World Daily - அதிசய தகவல்", ""
+        for attempt in range(1, TRIES + 1):  # short internet problems happen, so try 3 times
+            try:
+                snippet = youtube().videos().list(part="snippet", id=video_id).execute()["items"][0]["snippet"]
+                title, description = snippet["title"], snippet.get("description", "")
+                break
+            except Exception as e:  # noqa: BLE001
+                print(f"social: could not read the title, try {attempt} ({type(e).__name__})")
+                time.sleep(5 * attempt)
+        note = queue_video(video_id, when, title, description)
         if note:
             tg_text(note)
         process_due()  # posts straight away if the time has already come
     except Exception as e:  # noqa: BLE001
         print(f"social: could not queue ({type(e).__name__}: {str(e)[:200]})")
-        tg_text(f"⚠️ YouTube is approved, but Instagram/Facebook queueing failed: {str(e)[:200]}")
+        tg_text(f"⚠️ YouTube is approved, but Instagram/Facebook queueing failed: {str(e)[:200]}\n"
+                f"Re-run it: Actions > check approvals > Run workflow, tap = "
+                f"a|{video_id}|{when.strftime('%Y%m%dT%H%M')}")
 
 
 def reject(video_id):
