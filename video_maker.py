@@ -66,7 +66,7 @@ def duration_of(path):
 # is used up, the next one is tried:  1) Cloudflare FLUX  2) Gemini  3) Pollinations
 # If all fail, a stock clip is used (see make_segment).
 # ---------------------------------------------------------------------------
-AI_STATE = {"stop": False, "error": "", "dead": set(), "used": {}}
+AI_STATE = {"stop": False, "error": "", "dead": set(), "used": {}, "errors": {}}
 STOP_CODES = (400, 401, 402, 403, 404, 429)  # bad key/ID or daily limit used up -> skip this maker for the video
 
 
@@ -76,6 +76,7 @@ def _full_prompt(prompt):
 
 def _fail(name, reason, permanent):
     AI_STATE["error"] = f"{name}: {reason}"
+    AI_STATE["errors"][name] = reason
     print(f"  image: {name} failed ({reason})")
     if permanent:
         AI_STATE["dead"].add(name)
@@ -371,7 +372,7 @@ def make_video(script, folder, out_path, series_label=""):
          "-c", "copy", "voice.wav"], cwd=folder)
 
     # 3. Picture segments
-    AI_STATE.update(stop=False, error="", dead=set(), used={})
+    AI_STATE.update(stop=False, error="", dead=set(), used={}, errors={})
     used_ids, concat_video = set(), []
     stats = {"ai": 0, "stock": 0, "colour": 0}
     for i, (line, dur) in enumerate(zip(lines, durations)):
@@ -421,7 +422,8 @@ def make_video(script, folder, out_path, series_label=""):
     if stats["stock"] or stats["colour"]:
         script.setdefault("warnings", []).append(
             f"AI pictures failed for {stats['stock'] + stats['colour']} of {len(lines)} scenes "
-            f"(reason: {AI_STATE['error'] or 'unknown'}). Stock clips/colour used instead.")
+            f"(reasons: {'; '.join(f'{k}: {v}' for k, v in AI_STATE['errors'].items()) or 'unknown'}). "
+            f"Stock clips/colour used instead.")
     (folder / "script.json").write_text(json.dumps(script, indent=2, ensure_ascii=False),
                                         encoding="utf-8")
     print(f"video: done - {out_path} ({total:.1f} s, pictures: {stats})")
