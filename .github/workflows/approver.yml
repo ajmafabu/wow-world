@@ -8,12 +8,17 @@ on:
         required: true
 
 permissions:
-  contents: read
+  contents: write   # to save data/approved.json (the Instagram/Facebook queue)
+  actions: read     # to find the saved video
+
+concurrency:
+  group: social-queue
+  cancel-in-progress: false
 
 jobs:
   approve:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -30,5 +35,15 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
+          META_JSON: ${{ secrets.META_JSON }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAP_DATA: ${{ inputs.tap }}
         run: python approver.py
+
+      - name: Save the Instagram/Facebook queue
+        if: always()
+        run: |
+          git config user.name "wow-world-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/approved.json || true
+          git diff --cached --quiet || (git commit -m "Update social queue" && git pull --rebase && git push)
