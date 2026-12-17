@@ -175,29 +175,51 @@ def _duration(path):
     return float(out)
 
 
-def _split_points(wav, n_lines):
-    """Finds the n_lines-1 longest pauses inside the audio -> list of cut times."""
+def _speech_parts(wav):
+    """Returns (list of (start, end) where someone is speaking, total length)."""
     total = _duration(wav)
-    r = subprocess.run(["ffmpeg", "-i", str(wav), "-af", "silencedetect=noise=-35dB:d=0.25",
+    r = subprocess.run(["ffmpeg", "-i", str(wav), "-af", "silencedetect=noise=-35dB:d=0.12",
                         "-f", "null", "-"], capture_output=True, text=True)
-    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", r.stderr)]
-    ends = re.findall(r"silence_end: ([\d.]+) \| silence_duration: ([\d.]+)", r.stderr)
-    pauses = []
-    for s, (e, d) in zip(starts, ends):
-        s, e, d = s, float(e), float(d)
-        if s > 0.4 and e < total - 0.4:
-            pauses.append((d, s, e))
-    if len(pauses) < n_lines - 1:
-        raise RuntimeError(f"found {len(pauses)} pauses, need {n_lines - 1}")
-    best = sorted(pauses, reverse=True)[:n_lines - 1]
-    # each pause -> (where the line before ends, where the next line starts), keeping a tiny gap
-    return sorted((s + 0.12, e - 0.12) for _, s, e in best), total
+    starts = [float(x) for x in re.findall(r"silence_start: (-?[\d.]+)", r.stderr)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", r.stderr)]
+    sil = []
+    for i, s0 in enumerate(starts):
+        e0 = ends[i] if i < len(ends) else total
+        sil.append((max(s0, 0.0), min(e0, total)))
+    parts, pos = [], 0.0
+    for s0, e0 in sil:
+        if s0 - pos > 0.05:
+            parts.append((pos, s0))
+        pos = max(pos, e0)
+    if total - pos > 0.05:
+        parts.append((pos, total))
+    if not parts:
+        parts = [(0.0, total)]
+    return parts, sil, total
+
+
+def _clip(parts, a, b):
+    return [(max(s, a), min(e, b)) for s, e in parts if min(e, b) - max(s, a) > 0.02]
+
+
+def _speech_to_real(parts, x):
+    """x = seconds of speech (pauses removed) -> real time in the audio."""
+    acc = 0.0
+    for s, e in parts:
+        if x <= acc + (e - s):
+            return s + (x - acc)
+        acc += e - s
+    return parts[-1][1]
+
+
+def _weight(tok):
+    return max(len(tok), 2)
 
 
 def gemini_voices(script, folder):
     lines = script["lines"]
-    text = "\n\n".join(_clean_for_speech(l["text"]) for l in lines)
-    data = _gemini_tts_bytes(text)
+    texts = [_clean_for_speech(l["text"]) for l in lines]
+    data = _gemini_tts_bytes("\n\n".join(texts))
     raw = folder / "gemini_voice.raw"
     raw.write_bytes(data)
     full = folder / "gemini_voice.wav"
@@ -205,15 +227,40 @@ def gemini_voices(script, folder):
         full.write_bytes(data)
     else:
         _ffmpeg("-f", "s16le", "-ar", "24000", "-ac", "1", "-i", str(raw), str(full))
-    cuts, total = _split_points(full, len(lines))
-    begins = [0.0] + [b for _, b in cuts]
-    ends = [a for a, _ in cuts] + [total]
+    parts, sil, total = _speech_parts(full)
+    speech_total = sum(e - s for s, e in parts)
+    toks = [t.split() for t in texts]
+    wts = [sum(_weight(t) for t in tk) for tk in toks]
+    allw = sum(wts) or 1
+    # 1) guess where each line ends (by how many letters came so far), 2) snap to the nearest real pause
+    big = [(s + e) / 2 for s, e in sil if e - s >= 0.25 and s > 0.3 and e < total - 0.3]
+    cuts, cum, last = [], 0, 0.0
+    for i in range(len(lines) - 1):
+        cum += wts[i]
+        guess = _speech_to_real(parts, speech_total * cum / allw)
+        near = [c for c in big if abs(c - guess) <= 1.0 and c > last + 0.4]
+        cut = min(near, key=lambda c: abs(c - guess)) if near else max(guess, last + 0.4)
+        cuts.append(cut)
+        last = cut
+    begins = [0.0] + cuts
+    ends = cuts + [total]
     for i, line in enumerate(lines):
         mp3 = folder / f"voice_{i:02d}.mp3"
-        _ffmpeg("-i", str(full), "-ss", f"{begins[i]:.3f}", "-to", f"{ends[i]:.3f}",
-                "-ar", "44100", str(mp3))
+        a, b = begins[i], ends[i]
+        _ffmpeg("-i", str(full), "-ss", f"{a:.3f}", "-to", f"{b:.3f}", "-ar", "44100", str(mp3))
         line["audio"] = str(mp3)
-        line["words"] = _guess_words(_clean_for_speech(line["text"]), mp3)
+        # spread the words over the speaking time of THIS line only (pauses are skipped)
+        lp = _clip(parts, a, b) or [(a, b)]
+        ls = sum(e - s for s, e in lp)
+        tw = sum(_weight(t) for t in toks[i]) or 1
+        words, x = [], 0.0
+        for tok in toks[i]:
+            d = ls * _weight(tok) / tw
+            st = _speech_to_real(lp, x) - a
+            en = _speech_to_real(lp, x + d) - a
+            words.append({"text": tok, "start": max(st, 0.0), "end": max(en, st + 0.05)})
+            x += d
+        line["words"] = words
         print(f"  voice: line {i + 1}/{len(lines)} OK (Gemini voice)")
     return script
 
