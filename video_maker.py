@@ -63,7 +63,7 @@ def duration_of(path):
 
 # ---------------------------------------------------------------------------
 # AI pictures - a chain of free picture makers. If one fails or its free limit
-# is used up, the next one is tried:  1) Cloudflare FLUX  2) Gemini  3) Pollinations
+# is used up, the next one is tried:  1) Cloudflare FLUX  2) AI Horde (free, slower)
 # If all fail, a stock clip is used (see make_segment).
 # ---------------------------------------------------------------------------
 AI_STATE = {"stop": False, "error": "", "dead": set(), "used": {}, "errors": {}}
@@ -100,63 +100,50 @@ def _cloudflare_image(prompt, out_path):
     return None
 
 
-_GEMINI_IMAGE_MODELS = []
+HORDE_URL = "https://aihorde.net/api/v2"
+HORDE_NEGATIVE = "text, letters, watermark, logo, blurry, deformed, nude, nsfw, ugly"
 
 
-def _gemini_image(prompt, out_path):
-    key = env("GEMINI_API_KEY")
-    if not key:
-        _fail("gemini", "GEMINI_API_KEY missing", True)
+def _horde_image(prompt, out_path):
+    """AI Horde: free picture makers run by volunteers (no account needed).
+    Slower than Cloudflare, so it is only the backup."""
+    key = env("HORDE_API_KEY", "0000000000")  # 0000000000 = anonymous (works, lowest priority)
+    headers = {"apikey": key, "Client-Agent": "wow-world-bot:1.0:none", "Content-Type": "application/json"}
+    r = requests.post(f"{HORDE_URL}/generate/async", headers=headers, timeout=60, json={
+        "prompt": f"{_full_prompt(prompt)} ### {HORDE_NEGATIVE}",
+        "params": {"sampler_name": "k_euler_a", "cfg_scale": 7, "width": 768, "height": 768,
+                   "steps": 25, "n": 1},
+        "nsfw": False, "censor_nsfw": True, "r2": True, "slow_workers": True})
+    if r.status_code not in (200, 202):
+        _fail("horde", f"HTTP {r.status_code} {r.text[:100]}", r.status_code in (401, 403))
         return None
-    if not _GEMINI_IMAGE_MODELS:
-        try:
-            from common import gemini_models_by_word
-            _GEMINI_IMAGE_MODELS.extend(gemini_models_by_word("image")[:3])
-        except Exception as e:  # noqa: BLE001
-            _fail("gemini", f"could not list models ({type(e).__name__})", True)
+    job = r.json().get("id")
+    if not job:
+        _fail("horde", "no job id", False)
+        return None
+    for _ in range(40):  # wait up to ~5 minutes for one picture
+        time.sleep(8)
+        st = requests.get(f"{HORDE_URL}/generate/status/{job}", headers=headers, timeout=60).json()
+        if st.get("faulted"):
+            _fail("horde", "the job failed", False)
             return None
-        if not _GEMINI_IMAGE_MODELS:
-            _fail("gemini", "no image model found", True)
+        if st.get("done") and st.get("generations"):
+            img = requests.get(st["generations"][0]["img"], timeout=120)
+            if img.status_code == 200 and len(img.content) > 5000:
+                Path(out_path).write_bytes(img.content)
+                return out_path
+            _fail("horde", f"download HTTP {img.status_code}", False)
             return None
-    last = ""
-    for model in _GEMINI_IMAGE_MODELS:
-        r = requests.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            headers={"x-goog-api-key": key},
-            json={"contents": [{"parts": [{"text": "Create a square picture: " + _full_prompt(prompt)}]}],
-                  "generationConfig": {"responseModalities": ["IMAGE"]}}, timeout=120)
-        if r.status_code == 200:
-            try:
-                for part in r.json()["candidates"][0]["content"]["parts"]:
-                    inline = part.get("inlineData") or part.get("inline_data")
-                    if inline and inline.get("data"):
-                        Path(out_path).write_bytes(base64.b64decode(inline["data"]))
-                        return out_path
-            except (KeyError, IndexError, ValueError):
-                pass
-            last = f"{model}: no picture in the answer"
-            continue
-        last = f"{model}: HTTP {r.status_code}"
-        if r.status_code == 429:
-            break
-    _fail("gemini", last, True)
+    try:
+        requests.delete(f"{HORDE_URL}/generate/status/{job}", headers=headers, timeout=30)
+    except requests.RequestException:
+        pass
+    AI_STATE["horde_timeouts"] = AI_STATE.get("horde_timeouts", 0) + 1
+    _fail("horde", "too slow (queue is busy)", AI_STATE["horde_timeouts"] >= 2)
     return None
 
 
-def _pollinations_image(prompt, out_path):
-    from urllib.parse import quote
-    url = (f"https://image.pollinations.ai/prompt/{quote(_full_prompt(prompt)[:900])}"
-           f"?width=1024&height=1024&nologo=true&model=flux&seed={random.randint(1, 99999)}")
-    r = requests.get(url, timeout=120)
-    if r.status_code == 200 and r.headers.get("content-type", "").startswith("image") and len(r.content) > 5000:
-        Path(out_path).write_bytes(r.content)
-        return out_path
-    _fail("pollinations", f"HTTP {r.status_code}", r.status_code in STOP_CODES)
-    return None
-
-
-IMAGE_MAKERS = [("cloudflare", _cloudflare_image), ("gemini", _gemini_image),
-                ("pollinations", _pollinations_image)]
+IMAGE_MAKERS = [("cloudflare", _cloudflare_image), ("horde", _horde_image)]
 
 
 def make_ai_image(prompt, out_path):
@@ -372,7 +359,7 @@ def make_video(script, folder, out_path, series_label=""):
          "-c", "copy", "voice.wav"], cwd=folder)
 
     # 3. Picture segments
-    AI_STATE.update(stop=False, error="", dead=set(), used={}, errors={})
+    AI_STATE.update(stop=False, error="", dead=set(), used={}, errors={}, horde_timeouts=0)
     used_ids, concat_video = set(), []
     stats = {"ai": 0, "stock": 0, "colour": 0}
     for i, (line, dur) in enumerate(zip(lines, durations)):
