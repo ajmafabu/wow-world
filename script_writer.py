@@ -60,6 +60,32 @@ SERIES_INFO = {
     ),
 }
 
+# Size / distance / depth comparison Shorts do very well, so Facts uses this style about half the time.
+FACTS_COMPARE = (
+    'SERIES "AMAZING FACTS" - SCALE COMPARISON STYLE (அதிசய தகவல்கள்): one video that compares '
+    "sizes, depths, heights, distances, speeds, ages or numbers in a ladder, from small to BIG "
+    "(e.g. how deep animals can dive, how far animals can smell, how tall famous buildings are, "
+    "how fast animals run, how old trees or temples are). 4 to 6 steps, each line gives one "
+    "item and its number, and the numbers must get more surprising. Use only well-known, "
+    'true numbers and say "about". Line 1 asks the question the ladder answers. A story from '
+    "the list may be used. Respectful, family friendly."
+)
+
+# Random idea areas, so "What if" and "Facts" Shorts do not repeat the same famous topics.
+IDEA_AREAS = {
+    "whatif": ["the Sun", "the Moon", "the ocean", "bees and insects", "the human body", "sleep",
+               "gravity", "the internet stopping", "no electricity", "trees and forests",
+               "volcanoes", "sharks and whales", "space travel", "Mars", "the Earth's core",
+               "ice and glaciers", "sound and silence", "time and speed", "money and shopping",
+               "school and exams", "cars and roads", "cities of the future", "robots and AI",
+               "dinosaurs", "deserts", "rain and clouds", "birds and flying", "salt and sugar",
+               "the Amazon jungle", "the Sahara", "a day with no night", "mobile phones"],
+    "facts": ["animals", "oceans", "deserts", "ancient buildings", "records", "inventions",
+              "festivals and traditions", "islands", "trains and bridges", "food", "mountains",
+              "rivers and waterfalls", "caves", "space", "birds", "insects", "forests", "languages",
+              "sports records", "tiny and giant things", "museums", "markets of the world"],
+}
+
 # Words that must never appear (keeps the channel safe and advertiser-friendly).
 BANNED = [
     "sexy", "cleavage", "nude", "naked", "bikini", "lingerie", "boobs", "erotic",
@@ -152,6 +178,14 @@ def _candidates(category, news, history):
     used_titles = {h.get("title", "").lower() for h in history}
     items = [n for n in news.get(group, [])
              if n.get("link") not in used_links and n["title"].lower() not in used_titles]
+    recent_words = set()
+    for h in history:
+        if h.get("category") == category:
+            recent_words |= {w for w in (h.get("topic", "") + " " + h.get("title", "")).lower().split() if len(w) > 4}
+    def _same(n):
+        words = {w for w in n["title"].lower().split() if len(w) > 4}
+        return len(words & recent_words) >= 3
+    items = [n for n in items if not _same(n)] or items
     random.shuffle(items)
     return items[:25]
 
@@ -169,17 +203,25 @@ def _write_prompt(category, candidates, history, feedback=None):
         stories = "Choose your own topic (pick = -1)."
     recent = "\n".join(f"- {h.get('topic') or h.get('title')}"
                        for h in history if h.get("category") == category) or "(none)"
+    areas = IDEA_AREAS.get(category)
+    idea = ""
+    if areas:
+        idea = ("\nTODAY'S IDEA AREAS (choose a topic about ONE of these; do not pick the most "
+                "famous idea): " + ", ".join(random.sample(areas, 3)) + "\n")
     extra = ""
     if feedback:
         extra = "\nYOUR LAST TRY HAD THESE PROBLEMS - FIX THEM:\n" + "\n".join(f"- {p}" for p in feedback)
 
+    series_text = SERIES_INFO[category]
+    if category == "facts" and random.random() < 0.5:
+        series_text = FACTS_COMPARE
     return f"""You write scripts for "Wow World Daily", a fun TAMIL YouTube Shorts channel for Tamil viewers.
 
-{SERIES_INFO[category]}
+{series_text}
 
 {stories}
-
-DO NOT REPEAT these topics already used in this series:
+{idea}
+DO NOT REPEAT these topics already used in this series (also nothing very similar):
 {recent}
 
 SCRIPT RULES
@@ -190,7 +232,9 @@ SCRIPT RULES
   SPOKEN Tamil (Tamil script, everyday colloquial Tamil that a school student understands,
   not bookish or formal Tamil). Common English words (phone, car, science) may stay in Tamil
   letters. Short sentences (max 12 words each). Excited but honest. No fake hype.
-- Line 1 is the HOOK: a surprising statement or question, max 12 words.
+- Line 1 is the HOOK, max 10 words. It must make a viewer stop scrolling in 2 seconds: a shocking
+  number, a "how/why is this possible?" question, or a surprising claim. NO greeting, NO channel
+  name, NO "இன்று நாம் பார்க்கப் போவது" style opening. Start with the surprise itself.
 - 6 to 8 lines in total, 70 to 110 words in total (about 45 seconds when spoken).
 - One line gives an honest opinion and starts with the words "என் கருத்து:".
 - The LAST line asks viewers a simple question to answer in the comments.
