@@ -2,8 +2,10 @@
 script_writer.py - writes one Short script with Gemini, then fact-checks it.
 
 Steps:
-  1. Pick one fresh topic for the series (not used in the last 30 days).
-  2. Gemini writes the script: hook, 6-8 lines, opinion line, question,
+  1. Pick one fresh topic. Gemini gives several ideas, then every idea is compared BY MEANING
+     with all old topics (data/history.json + the titles on the YouTube channel).
+     A repeated idea is thrown away BEFORE any script is written.
+  2. Gemini writes the script about that topic: hook, 6-8 lines, opinion line, question,
      plus an AI image prompt for every line.
   3. Gemini fact-checks it and fixes problems.
   4. Our own checks (length, title, banned words, links). If a hard rule
@@ -15,10 +17,13 @@ import random
 import re
 from datetime import timedelta
 
-from common import DATA, SERIES_FEEDS, gemini, now_ist, read_json, write_json
+from common import (CHANNEL_ID, DATA, ROOT, SERIES_FEEDS, env, gemini, now_ist, read_json,
+                    write_json, youtube)
 
 HISTORY_FILE = DATA / "history.json"
-HISTORY_DAYS = 30
+HISTORY_DAYS = 180   # never repeat a topic within about 6 months
+TOPIC_ROUNDS = 5     # how many times we ask for new ideas before giving up
+IDEAS_PER_ROUND = 5
 
 SERIES_INFO = {
     "facts": (
@@ -113,7 +118,7 @@ HYPE = ["you won't believe", "you will not believe", "shocking truth", "nobody i
 
 
 # ---------------------------------------------------------------------------
-# History (so we never repeat a topic within 30 days)
+# History (so we never repeat a topic)
 # ---------------------------------------------------------------------------
 def load_history():
     history = read_json(HISTORY_FILE, [])
@@ -131,6 +136,195 @@ def add_history(category, script):
         "link": script.get("source_link", ""),
     })
     write_json(HISTORY_FILE, history)
+
+
+_YT_TITLES = None  # filled once per run
+
+
+def youtube_titles():
+    """Titles already on the channel (also private / rejected ones).
+    This is a safety net: it works even if saving history.json failed one day."""
+    global _YT_TITLES
+    if _YT_TITLES is not None:
+        return _YT_TITLES
+    _YT_TITLES = []
+    if not env("YT_TOKEN_JSON") and not (ROOT / "token.json").exists():
+        print("topics: no YouTube login here, using history.json only")
+        return _YT_TITLES
+    try:
+        yt = youtube()
+        uploads = "UU" + CHANNEL_ID[2:]  # the channel's own list of all uploads
+        cutoff = (now_ist() - timedelta(days=HISTORY_DAYS)).strftime("%Y-%m-%d")
+        titles, token = [], None
+        for _ in range(12):  # 50 titles per page
+            answer = yt.playlistItems().list(part="snippet", playlistId=uploads,
+                                             maxResults=50, pageToken=token).execute()
+            for item in answer.get("items", []):
+                snippet = item["snippet"]
+                if snippet.get("publishedAt", "9999")[:10] >= cutoff:
+                    titles.append(snippet["title"])
+            token = answer.get("nextPageToken")
+            if not token:
+                break
+        _YT_TITLES = titles
+        print(f"topics: {len(titles)} old titles read from YouTube")
+    except Exception as e:  # noqa: BLE001
+        print(f"topics: could not read YouTube titles ({type(e).__name__}), using history.json only")
+    return _YT_TITLES
+
+
+def used_topics(history):
+    """Every old topic of ALL series, as short text lines."""
+    used, known_titles = [], set()
+    for h in history:
+        known_titles.add(h.get("title", ""))
+        used.append(" | ".join(x for x in (h.get("topic"), h.get("title")) if x))
+    used += [t for t in youtube_titles() if t not in known_titles]
+    return used
+
+
+# ---------------------------------------------------------------------------
+# Topic picker (stops repeated topics)
+# ---------------------------------------------------------------------------
+# Words that say nothing about the subject of a topic.
+COMMON_WORDS = {
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or", "by", "with", "from",
+    "what", "if", "how", "why", "is", "are", "was", "were", "do", "does", "did", "didn", "don",
+    "not", "no", "t", "s", "it", "its", "all", "one", "world", "earth", "human", "people",
+    "suddenly", "happen", "would", "could", "can", "had", "have", "has", "need", "about",
+    "mystery", "record", "fact", "comparison", "most", "around", "disappeared", "vanished",
+    "stopped", "became",
+}
+
+
+def _key_words(text):
+    words = set()
+    for w in re.findall(r"[a-z0-9]+", (text or "").lower()):
+        if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+            w = w[:-1]
+        if w not in COMMON_WORDS:
+            words.add(w)
+    return words
+
+
+def quick_repeat(topic, history):
+    """Fast check without AI: same important English words = same topic."""
+    new = _key_words(topic)
+    if not new:
+        return None
+    for h in history:
+        old = _key_words(h.get("topic"))
+        if not old:
+            continue
+        if new == old or (len(new & old) >= 2 and len(new & old) / len(new | old) >= 0.6):
+            return h.get("topic")
+    return None
+
+
+def _topic_prompt(category, series_text, candidates, history, blocked):
+    if candidates:
+        stories = "STORIES FROM TODAY'S NEWS (use a story by its number in \"pick\""
+        stories += ("):\n" if category == "viral" else ", or pick -1 for your own idea):\n")
+        stories += "\n".join(f"{i}. {c['title']} - {c['summary'][:200]}"
+                             for i, c in enumerate(candidates))
+    else:
+        stories = "Use your own ideas (pick = -1)."
+    areas = IDEA_AREAS.get(category)
+    idea = ""
+    if areas:
+        idea = ("\nIDEA AREAS FOR TODAY (use them for your own ideas; do not pick the most famous "
+                "idea): " + ", ".join(random.sample(areas, 6)) + "\n")
+    recent = "\n".join(f"- {h.get('topic') or h.get('title')}" for h in history
+                       if h.get("category") == category) or "(none)"
+    no = ""
+    if blocked:
+        no = ("\nTHESE IDEAS WERE JUST REJECTED AS REPEATS - choose completely different subjects:\n"
+              + "\n".join(f"- {b}" for b in blocked) + "\n")
+    return f"""You plan family-friendly videos for "Wow World Daily", a Tamil YouTube Shorts channel.
+
+{series_text}
+
+{stories}
+{idea}
+ALREADY USED (never repeat these, and nothing very similar):
+{recent}
+{no}
+Give {IDEAS_PER_ROUND} different new video ideas for this series. Every idea must have a different subject.
+Tamil viewers in India should find it interesting. Best idea first.
+
+Answer ONLY with JSON:
+{{"ideas": [{{"pick": -1, "topic": "short clear English topic, 3 to 8 words"}}]}}"""
+
+
+def _repeat_prompt(ideas, used):
+    new = "\n".join(f"{i}. {t}" for i, t in enumerate(ideas))
+    old = "\n".join(f"- {t}" for t in used)
+    return f"""You stop repeated videos on a YouTube channel. Compare by MEANING, not by words.
+Old topics can be in English or Tamil.
+
+NEW IDEAS:
+{new}
+
+OLD VIDEOS:
+{old}
+
+An idea is a REPEAT if a viewer who saw an old video would feel "I have already seen this":
+the same main subject AND the same question, story or comparison, even with other words.
+Examples of repeats: "Life without sleep" = "What if humans didn't need sleep?";
+"Gravity cut in half" = "What if Earth had half gravity?".
+NOT a repeat: another subject with a similar question ("bees vanish" and "sharks vanish"),
+or the same subject with a clearly different question.
+
+Answer ONLY with JSON, one result for EVERY new idea:
+{{"results": [{{"n": 0, "repeat": true, "same_as": "the old video, or empty"}}]}}"""
+
+
+def pick_topic(category, series_text, candidates, history):
+    """Returns (topic, news story or None). Raises an error if nothing new is found."""
+    used = used_topics(history)
+    blocked = []
+    for round_no in range(1, TOPIC_ROUNDS + 1):
+        answer = gemini(_topic_prompt(category, series_text, candidates, history, blocked[-25:]))
+        raw = answer.get("ideas") if isinstance(answer, dict) else answer
+        ideas = []
+        for idea in raw if isinstance(raw, list) else []:
+            if not isinstance(idea, dict) or not str(idea.get("topic") or "").strip():
+                continue
+            topic = str(idea["topic"]).strip()
+            pick = idea.get("pick", -1)
+            source = (candidates[pick] if type(pick) is int and 0 <= pick < len(candidates)
+                      else None)
+            if category == "viral" and source is None:
+                continue  # a viral story must be a real news story
+            same = quick_repeat(topic, history)
+            if same:
+                print(f"topics: BLOCKED '{topic}' (same as '{same}')")
+                blocked.append(topic)
+                continue
+            ideas.append((topic, source))
+        if not ideas:
+            print(f"topics: round {round_no}: no new idea, asking again")
+            continue
+        if not used:
+            return ideas[0]
+
+        verdict = gemini(_repeat_prompt([t for t, _ in ideas], used), temperature=0.0)
+        rows = verdict.get("results") if isinstance(verdict, dict) else verdict
+        results = {}
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and type(row.get("n")) is int:
+                results[row["n"]] = row
+        for n, (topic, source) in enumerate(ideas):
+            row = results.get(n)
+            if row and row.get("repeat") is False:
+                print(f"topics: NEW topic for {category}: '{topic}' (round {round_no})")
+                return topic, source
+            if row:
+                print(f"topics: BLOCKED '{topic}' (same as '{row.get('same_as', '')}')")
+                blocked.append(topic)
+        print(f"topics: round {round_no}: no new idea, asking again")
+    raise RuntimeError(f"No new {category} topic after {TOPIC_ROUNDS} rounds. All ideas were repeats: "
+                       + ", ".join(blocked[-8:]))
 
 
 # ---------------------------------------------------------------------------
@@ -207,43 +401,30 @@ def _candidates(category, news, history):
     return items[:25]
 
 
-def _write_prompt(category, candidates, history, feedback=None):
-    if candidates:
-        numbered = "\n".join(
-            f"{i}. {c['title']} - {c['summary'][:300]} (source: {c['source']})"
-            for i, c in enumerate(candidates)
-        )
-        stories = f"STORIES FROM TODAY'S NEWS (pick one by number, or -1 for your own topic):\n{numbered}"
-        if category == "viral":
-            stories = stories.replace(", or -1 for your own topic", "")
-    else:
-        stories = "Choose your own topic (pick = -1)."
-    recent = "\n".join(f"- {h.get('topic') or h.get('title')}"
-                       for h in history if h.get("category") == category) or "(none)"
-    areas = IDEA_AREAS.get(category)
-    idea = ""
-    if areas:
-        idea = ("\nTODAY'S IDEA AREAS (choose a topic about ONE of these; do not pick the most "
-                "famous idea): " + ", ".join(random.sample(areas, 3)) + "\n")
+def _series_text(category):
+    if category == "facts" and random.random() < 0.5:
+        return FACTS_COMPARE
+    return SERIES_INFO[category]
+
+
+def _write_prompt(series_text, topic, source, feedback=None):
+    story = "(no news story - use only well-known, true facts)"
+    if source:
+        story = f"{source['title']} - {source['summary'][:600]} (source: {source['source']})"
     extra = ""
     if feedback:
         extra = "\nYOUR LAST TRY HAD THESE PROBLEMS - FIX THEM:\n" + "\n".join(f"- {p}" for p in feedback)
 
-    series_text = SERIES_INFO[category]
-    if category == "facts" and random.random() < 0.5:
-        series_text = FACTS_COMPARE
     return f"""You write scripts for "Wow World Daily", a fun TAMIL YouTube Shorts channel for Tamil viewers.
 
 {series_text}
 
-{stories}
-{idea}
-DO NOT REPEAT these topics already used in this series (also nothing very similar):
-{recent}
+TODAY'S TOPIC (write ONLY about this topic, do not change it): {topic}
+STORY: {story}
 
 SCRIPT RULES
 - Family friendly. No sexual or suggestive content. Never comment on anyone's body or looks.
-- Facts must come from the chosen story, or be well-known and true. Never invent numbers,
+- Facts must come from the story above, or be well-known and true. Never invent numbers,
   quotes, names or dates. If you are not sure, leave it out.
 - Write every spoken line ("text"), the "title" and the "description" in simple, friendly,
   SPOKEN Tamil (Tamil script, everyday colloquial Tamil that a school student understands,
@@ -269,9 +450,7 @@ IMAGE RULES (an AI picture is made for every line)
 TITLE: in Tamil, max 60 characters, catchy but honest, no hashtags.
 {extra}
 Answer ONLY with JSON in this format:
-{{"pick": -1,
-  "topic": "short topic name",
-  "title": "...",
+{{"title": "...",
   "lines": [{{"text": "...", "image": "...", "search": "..."}}],
   "description": "2-3 simple Tamil sentences about the video",
   "tags": ["8 to 12 tags - mix of Tamil and English words"],
@@ -311,14 +490,13 @@ Answer ONLY with JSON:
 def write_script(category, news):
     history = load_history()
     candidates = _candidates(category, news, history)
+    series_text = _series_text(category)
+    topic, source = pick_topic(category, series_text, candidates, history)
     feedback = None
 
     for attempt in (1, 2):
         print(f"script: {category} attempt {attempt}")
-        draft = gemini(_write_prompt(category, candidates, history, feedback))
-
-        pick = draft.get("pick", -1)
-        source = candidates[pick] if isinstance(pick, int) and 0 <= pick < len(candidates) else None
+        draft = gemini(_write_prompt(series_text, topic, source, feedback))
 
         checked = gemini(_check_prompt(draft, source), temperature=0.2)
         script = checked.get("script") or draft
@@ -326,6 +504,7 @@ def write_script(category, news):
 
         hard, warn = check_script(script)
         if not hard:
+            script["topic"] = topic
             script["category"] = category
             script["source_link"] = source["link"] if source else ""
             script["source_name"] = source["source"] if source else ""
@@ -337,6 +516,14 @@ def write_script(category, news):
         feedback = hard
 
     raise RuntimeError(f"Script failed the checks twice: {feedback}")
+
+
+def preview_topic(category, news):
+    """Only picks a topic (no script, no video). Used by: python run.py topics"""
+    history = load_history()
+    topic, _ = pick_topic(category, _series_text(category),
+                          _candidates(category, news, history), history)
+    return topic
 
 
 if __name__ == "__main__":

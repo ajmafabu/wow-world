@@ -1,12 +1,13 @@
 """
 run.py - runs the whole pipeline.
 
-  python run.py                -> make tomorrow's 6 Shorts (upload private + Telegram)
+  python run.py                -> make tomorrow's 3 Shorts (upload private + Telegram)
   python run.py tomorrow       -> same as above
   python run.py today          -> make Shorts for today's slots (past slots publish on approval)
   python run.py test           -> make videos only (NO upload, NO Telegram) - for checking
-  python run.py test whatif    -> make only one series:
-                                  cost / richnormal / dollar / strange / whatif / viral
+  python run.py test whatif    -> make only one series: facts / whatif / mystery
+  python run.py topics         -> only pick topics and print them (no video, no upload,
+                                  no Telegram) - a quick check that topics do not repeat
 
 Any Short that fails gets ONE more try at the end of the run (after a short rest),
 because most failures are temporary (voice service busy, connection drops).
@@ -20,7 +21,7 @@ from datetime import datetime, timedelta
 
 from common import CATEGORY_LABEL, IST, OUT, SLOTS, WORK, now_ist, tg_safe
 from news_collector import collect
-from script_writer import add_history, write_script
+from script_writer import add_history, preview_topic, write_script
 from video_maker import make_video
 from voice_maker import make_voices
 
@@ -50,8 +51,8 @@ def make_one(category, publish_at, news, mode):
 
     from publisher import send_for_approval, upload_private
     video_id = upload_private(out_path, script)
+    add_history(category, script)  # save first, so the topic is remembered even if Telegram fails
     send_for_approval(out_path, video_id, script, publish_at)
-    add_history(category, script)
     out_path.rename(OUT / f"{video_id}.mp4")  # saved as an artifact for Instagram/Facebook posting
     shutil.rmtree(folder, ignore_errors=True)  # keep the runner small
 
@@ -73,7 +74,7 @@ def try_one(category, hhmm, day, news, mode, final_try):
 def main():
     mode = (sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else "tomorrow").lower()
     only = (sys.argv[2] if len(sys.argv) > 2 else "").lower().strip()
-    if mode not in ("tomorrow", "today", "test"):
+    if mode not in ("tomorrow", "today", "test", "topics"):
         print(__doc__)
         sys.exit(1)
 
@@ -82,6 +83,12 @@ def main():
 
     news = collect()
     slots = [(c, t) for c, t in SLOTS if not only or c == only]
+
+    if mode == "topics":
+        for c, _ in slots:
+            print(f"\n--- {CATEGORY_LABEL[c]} ---")
+            preview_topic(c, news)
+        return
 
     failed = [(c, t) for c, t in slots if not try_one(c, t, day, news, mode, final_try=False)]
 
