@@ -70,7 +70,7 @@ WEBSITE = "https://ajmafabu.github.io/wow-world/"
 SLOTS = [
     ("facts", "08:00"),    # Amazing facts (அதிசய தகவல்)
     ("whatif", "13:00"),   # What if...? (என்ன நடக்கும்?)
-    ("viral", "20:00"),    # Viral story of the day
+    ("mystery", "20:00"),  # Mystery & Unsolved
 ]
 
 SCRIPT_LANGUAGE = "Tamil"
@@ -83,6 +83,7 @@ CATEGORY_LABEL = {
     "strange": "Strangest in the World",
     "whatif": "What If...? (என்ன நடக்கும்?)",
     "viral": "Viral Story (இன்றைய வைரல்)",
+    "mystery": "Mystery (மர்மம்)",
 }
 
 # Which news feeds each series may use (None = Gemini's own well-known topics)
@@ -94,6 +95,7 @@ SERIES_FEEDS = {
     "strange": "facts",
     "whatif": None,
     "viral": "viral",
+    "mystery": None,
 }
 
 VOICE = env("VOICE", "ta-IN-PallaviNeural")   # Tamil female voice (male: ta-IN-ValluvarNeural)

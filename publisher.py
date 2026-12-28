@@ -20,7 +20,7 @@ def build_description(script):
         "",
         f"{hashtags} #shorts".strip(),
         "",
-        f"Follow {CHANNEL_NAME} for amazing facts, viral stories and what-ifs every day.\nதினமும் அதிசய தகவல்களுக்கு Wow World Daily-ஐ Follow செய்யுங்கள்.",
+        f"Follow {CHANNEL_NAME} for amazing facts, mysteries and what-ifs every day.\nதினமும் அதிசய தகவல்களுக்கு Wow World Daily-ஐ Follow செய்யுங்கள்.",
         "",
         "Made with the help of AI tools (script and voice), checked by a person before publishing.",
         "Stock videos: Pixabay.",

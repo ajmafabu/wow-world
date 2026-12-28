@@ -26,7 +26,7 @@ from common import DATA, IST, WORK, env, now_utc, read_json, tg_safe, write_json
 
 GRAPH = "https://graph.facebook.com/v27.0"
 QUEUE = DATA / "approved.json"
-MAX_TRIES = 3
+MAX_TRIES = 6
 
 
 # ---------------------------------------------------------------------------
@@ -85,18 +85,34 @@ def get_video_file(video_id):
 # ---------------------------------------------------------------------------
 # Instagram Reels
 # ---------------------------------------------------------------------------
+def _instagram_upload(video_path, caption, ig_id, token):
+    """Makes a container and uploads the video. Instagram sometimes says
+    'Request processing failed' for a good file, so we try again with a fresh container."""
+    data = Path(video_path).read_bytes()
+    last = None
+    for attempt in range(1, 4):
+        try:
+            r = requests.post(f"{GRAPH}/{ig_id}/media", data={
+                "media_type": "REELS", "upload_type": "resumable", "caption": caption[:2200],
+                "share_to_feed": "true", "access_token": token}, timeout=120)
+            container = _check(r, "Instagram create")
+            cid = container["id"]
+            uri = container.get("uri") or f"https://rupload.facebook.com/ig-api-upload/v27.0/{cid}"
+            up = requests.post(uri, headers={"Authorization": f"OAuth {token}", "offset": "0",
+                                             "file_size": str(len(data)),
+                                             "Content-Type": "application/octet-stream"},
+                               data=data, timeout=900)
+            _check(up, "Instagram upload")
+            return cid
+        except (RuntimeError, requests.RequestException) as e:
+            last = e
+            print(f"  instagram upload try {attempt} failed: {str(e)[:150]}")
+            time.sleep(20 * attempt)
+    raise RuntimeError(str(last))
+
+
 def post_instagram(video_path, caption, ig_id, token):
-    size = os.path.getsize(video_path)
-    r = requests.post(f"{GRAPH}/{ig_id}/media", data={
-        "media_type": "REELS", "upload_type": "resumable", "caption": caption[:2200],
-        "share_to_feed": "true", "access_token": token}, timeout=120)
-    container = _check(r, "Instagram create")
-    cid = container["id"]
-    uri = container.get("uri") or f"https://rupload.facebook.com/ig-api-upload/v27.0/{cid}"
-    with open(video_path, "rb") as f:
-        up = requests.post(uri, headers={"Authorization": f"OAuth {token}", "offset": "0",
-                                         "file_size": str(size)}, data=f, timeout=900)
-    _check(up, "Instagram upload")
+    cid = _instagram_upload(video_path, caption, ig_id, token)
 
     for _ in range(40):  # wait up to ~7 minutes for Instagram to process the video
         time.sleep(10)
@@ -203,7 +219,7 @@ def process_due():
         note = ""
         if item["ig"] != "done" or item["fb"] != "done":
             note = ("\nI will try again at the next check." if item["tries"] < MAX_TRIES
-                    else "\nStopped after 3 tries - post this one by hand if you want.")
+                    else "\nStopped after 6 tries - post this one by hand if you want.")
         tg_safe(f"📲 Social posting for https://youtu.be/{item['video_id']}\n"
                 + "\n".join(results) + note)
 

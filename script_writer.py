@@ -53,6 +53,17 @@ SERIES_INFO = {
         "disappeared, humans could fly, cities in the year 2100, oceans dried up). Base it on "
         "real science and say clearly what scientists think. No fear-mongering."
     ),
+    "mystery": (
+        'SERIES "MYSTERY & UNSOLVED" (மர்மம்): one REAL, well-documented mystery that people '
+        "still cannot fully explain - a strange place, ancient object, unexplained sound or "
+        "light, lost city, odd natural wonder, old manuscript or puzzling discovery. Build "
+        "curiosity line by line: what was found, where, what is strange about it, then "
+        "what scientists think (the leading explanations) and what is still unknown. Only "
+        "use mysteries that are well reported. NEVER present rumours, myths, ghosts, aliens "
+        "or conspiracy ideas as fact - say clearly what is proven and what is only a theory. "
+        "No deaths, murders, crimes, disasters or horror, nothing scary for children. "
+        "Exciting but honest."
+    ),
     "viral": (
         'SERIES "VIRAL STORY OF THE DAY": the most fun, surprising, odd or heart-warming story '
         "from the list, told fast. Skip politics, war, crime, death, disasters, health scares, "
@@ -80,6 +91,12 @@ IDEA_AREAS = {
                "school and exams", "cars and roads", "cities of the future", "robots and AI",
                "dinosaurs", "deserts", "rain and clouds", "birds and flying", "salt and sugar",
                "the Amazon jungle", "the Sahara", "a day with no night", "mobile phones"],
+    "mystery": ["ancient machines and tools", "strange sounds from the ocean", "lost cities",
+                "unexplained lights in the sky", "mysterious stone structures", "old puzzle books and manuscripts",
+                "strange lakes and caves", "moving rocks and odd landscapes", "deep ocean creatures",
+                "signals from space", "mysterious ancient maps", "odd animal behaviour",
+                "hidden underground cities", "strange natural patterns", "unexplained old buildings",
+                "mysterious islands", "mysterious temples and carvings", "unexplained sounds and booms"],
     "facts": ["animals", "oceans", "deserts", "ancient buildings", "records", "inventions",
               "festivals and traditions", "islands", "trains and bridges", "food", "mountains",
               "rivers and waterfalls", "caves", "space", "birds", "insects", "forests", "languages",

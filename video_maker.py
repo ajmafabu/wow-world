@@ -41,7 +41,7 @@ IMAGE_STYLE = (", vivid cinematic lighting, rich colours, ultra detailed, sharp 
 
 FALLBACK_COLOUR = {
     "cost": "0x1c1408", "richnormal": "0x142218", "dollar": "0x0b2a3a",
-    "strange": "0x2a1150", "whatif": "0x0a1030", "viral": "0x3a0b20",
+    "strange": "0x2a1150", "whatif": "0x0a1030", "viral": "0x3a0b20", "mystery": "0x1a0b3a",
 }
 
 
